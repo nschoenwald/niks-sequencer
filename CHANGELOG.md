@@ -1,5 +1,8 @@
 ## Changelog
 
+# Version 4.3.1.n2
+- *Foundry* - Verified with Foundry 14.371
+
 # Version 4.3.1.n1
 - *Fork* - Updated to Sequencer 4.3.1 (see below). Where upstream fixed the same bug as this fork, its fix is now used. All fixes and optimizations it doesn't have are kept
 - *Sounds* - Fixed looping sounds that restart behind a wall staying muffled after the wall no longer blocks them

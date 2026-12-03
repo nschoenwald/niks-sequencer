@@ -1,6 +1,6 @@
 # Nik's Sequencer
 
-A maintained fork of [Sequencer](https://github.com/fantasycalendar/FoundryVTT-Sequencer) by [Fantasy Computerworks](http://fantasycomputer.works/), with bug fixes and performance improvements on top of Sequencer 4.3.1.
+A maintained fork of [Sequencer](https://github.com/fantasycalendar/FoundryVTT-Sequencer) by [Fantasy Computerworks](http://fantasycomputer.works/), with bug fixes and performance improvements on top of Sequencer 4.3.2.
 
 - **Same module id (`sequencer`).** Modules that depend on Sequencer (Automated Animations, Trigger Animations and many more) work with it unchanged. It replaces Sequencer: install one or the other, not both.
 - **Same API and documentation.** Everything in the [Sequencer wiki](https://fantasycomputer.works/FoundryVTT-Sequencer/) applies.
@@ -18,7 +18,7 @@ To go back to the original, uninstall this fork and install Sequencer from the F
 
 ## What this fork changes
 
-Compared to Sequencer 4.3.1:
+Compared to Sequencer 4.3.2:
 
 - **Sounds:** sounds placed on a token are audible on Foundry V14 without `.alwaysForGMs()`. Located sounds nobody can hear yet start silently, become audible when a listener comes in range and end on time, instead of waiting forever. Players with several tokens hear a sound from the closest one.
 - **Crosshairs:** `.crosshair().persist()` works with later sections on Foundry V14.

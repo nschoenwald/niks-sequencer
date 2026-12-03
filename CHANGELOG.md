@@ -1,11 +1,20 @@
 ## Changelog
 
+# Version 4.3.2.n1
+- *Fork* - Updated to Sequencer 4.3.2 (see below). All fixes and optimizations of this fork are kept
+
 # Version 4.3.1.n2
 - *Foundry* - Verified with Foundry 14.371
 
 # Version 4.3.1.n1
 - *Fork* - Updated to Sequencer 4.3.1 (see below). Where upstream fixed the same bug as this fork, its fix is now used. All fixes and optimizations it doesn't have are kept
 - *Sounds* - Fixed looping sounds that restart behind a wall staying muffled after the wall no longer blocks them
+
+# Version 4.3.2
+- *Sequencer* - Updated Portuguese localization (thank you Kharmans on github!)
+- *Effects* - Fixed effects using `.filter()` or mask shapes showing on top of tokens and lighting when a region was visible on the scene (thank you aljames-arctic on github!)
+- *Effects* - Fixed effects using `.mask()` or mask shapes showing a deprecation warning in the console on Foundry v14
+- *Motions* - Fixed `.persistUntilUpdate()` not ending the motion when the placeable's tint, opacity, size, or scale was updated, causing `.tintTo()` fades to get stuck or stop partway
 
 # Version 4.3.1
 - *Sequencer* - Fixed `.play({ remote: true })` not playing the sequence for other players (thank you MrVauxs on github!)

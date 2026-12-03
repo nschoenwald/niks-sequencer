@@ -1797,6 +1797,7 @@ export default class CanvasEffect extends PIXI.Container {
 
 		let pushedFilter = null;
 		let priorFilterBlend;
+		let priorBlurXBlend;
 		let promoted = false;
 		let nextOuterFilter = outerFilter;
 
@@ -1809,6 +1810,12 @@ export default class CanvasEffect extends PIXI.Container {
 			if (!outerFilter && pushedFilter) {
 				priorFilterBlend = pushedFilter.blendMode;
 				pushedFilter.blendMode = PIXI.BLEND_MODES.ERASE;
+				// BlurFilter's blendMode only reaches its Y pass, and a
+				// horizontal-only blur draws through the X pass alone.
+				if (pushedFilter instanceof PIXI.BlurFilter) {
+					priorBlurXBlend = pushedFilter.blurXFilter.blendMode;
+					pushedFilter.blurXFilter.blendMode = PIXI.BLEND_MODES.ERASE;
+				}
 				promoted = true;
 				nextOuterFilter = pushedFilter;
 			}
@@ -1845,7 +1852,6 @@ export default class CanvasEffect extends PIXI.Container {
 			}
 		} finally {
 			if (shouldBlendLeaf) displayObject.blendMode = originalLeafBlend;
-			if (promoted && pushedFilter) pushedFilter.blendMode = priorFilterBlend;
 			if (flush) {
 				try { renderer.batch.flush(); } catch (_) { /* best-effort */ }
 			}
@@ -1854,6 +1860,14 @@ export default class CanvasEffect extends PIXI.Container {
 			}
 			if (hasFilter) {
 				try { renderer.filter.pop(); } catch (_) { /* best-effort */ }
+			}
+			// The filter composites during pop, so its ERASE blend has to
+			// outlive the pop.
+			if (promoted && pushedFilter) {
+				pushedFilter.blendMode = priorFilterBlend;
+				if (priorBlurXBlend !== undefined) {
+					pushedFilter.blurXFilter.blendMode = priorBlurXBlend;
+				}
 			}
 		}
 	}

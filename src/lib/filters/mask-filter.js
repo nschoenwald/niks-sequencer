@@ -36,15 +36,16 @@ export default class MaskFilter extends foundry.canvas.rendering.filters.Abstrac
   /** @override */
   static defaultUniforms = { uMaskSampler: null };
 
-  /** @override */
-  static fragmentShader = fragmentShader;
-
   /** @type {DisplayObject[]|null} */
   masks = [];
 
-	static _createFragmentShader() {
-		return fragmentShader;
-	}
+  /**
+   * Builds the filter directly, which works the same on Foundry v13 and v14.
+   * @override
+   */
+  static create(uniforms = {}) {
+    return new this(undefined, fragmentShader, { ...this.defaultUniforms, ...uniforms });
+  }
 
   /**
    * Cached mask textures, per filtered display object.

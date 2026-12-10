@@ -104,6 +104,7 @@ const SequencerFileCache = {
     // Recorded even where this client keeps videos, so the other clients still prepare the file.
     SpritesheetPreparer.noteUsed(inSrc)
     // Per client: spritesheets keep every frame in GPU memory; with little VRAM, playing the video is the better trade.
+    // Clients that don't draw effects (Enable Effects off, Photosensitive Mode) never convert either.
     if (!SpritesheetPreparer.conversionEnabled()) {
       return
     }

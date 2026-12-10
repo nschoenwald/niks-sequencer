@@ -625,9 +625,25 @@ export default class CanvasEffect extends PIXI.Container {
 		return this.sprite?.alpha
 	}
 
+	/**
+	 * On a client that draws no effects, the effect still runs (its duration, timers and hooks are needed by the
+	 * sequence that created it and by other modules), but its video stays paused on the first frame, so the browser
+	 * doesn't decode it. Effects with their own volume keep playing, so their sound isn't lost.
+	 *
+	 * @returns {boolean}
+	 */
+	get holdsMedia() {
+		return (this._holdsMedia ??= lib.effects_hidden_on_client() && !((this.data.volume ?? 0) > 0));
+	}
+
 	async playMedia() {
 		if (this.destroyed || this._ended || this._isEnding || !this.sprite) {
 			return
+		}
+		if (this.holdsMedia) {
+			// Timestamp hooks run on timers, so other modules still get them.
+			this._setupTimestampHook(this.mediaCurrentTime * 1000);
+			return;
 		}
 		const initialization = this._initialization;
 		const sprite = this.sprite;
@@ -2296,7 +2312,8 @@ export default class CanvasEffect extends PIXI.Container {
 			antialiasing: this.data?.fileOptions?.antialiasing,
 			tiling: this.data.tilingTexture,
 			xray: this.data.xray || this.data.screenSpace || this.data.screenSpaceAboveUI,
-			isPersisted: this.data.persist && !this.data.loopOptions?.endOnLastLoop
+			isPersisted: this.data.persist && !this.data.loopOptions?.endOnLastLoop,
+			holdMedia: this.holdsMedia,
 		}
 		/** @type {SequencerSpriteManager} */
 		const sprite = this.sprite = new SequencerSpriteManager(this._file, spriteData)
@@ -4290,6 +4307,15 @@ export default class CanvasEffect extends PIXI.Container {
 		await this.playMedia();
 		if (this._initialization !== initialization || this._ended || this.destroyed ||
 			this.sprite !== sprite || sprite.destroyed) return;
+		if (this.holdsMedia) {
+			// loopHandler follows the video's playback time, which stands still here. One-shot effects end through
+			// _setEndTimeout; a persistent effect that ends on its last loop gets a timer of its own instead.
+			if (this.data.persist && this.loops && this.data.loopOptions?.endOnLastLoop) {
+				const elapsed = this.actualCreationTime - this.creationTimestamp;
+				this._setTimeout(() => this.endEffect(), Math.max(this._totalDuration - elapsed, 0));
+			}
+			return;
+		}
 		this._addToTicker(this.loopHandler);
 	}
 

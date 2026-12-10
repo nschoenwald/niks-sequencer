@@ -1,5 +1,9 @@
 ## Changelog
 
+# Version 4.3.2.n4
+- *Effects* - Clients with **Enable Effects** turned off or Photosensitive Mode on no longer play the videos of the effects they don't show. The effects still run invisibly with their timing, so sequences and other modules work as before, but the computer no longer decodes them. Effects with their own sound keep playing
+- *Spritesheets* - Such clients also no longer turn looping effects into spritesheets, which only cost CPU and graphics memory
+
 # Version 4.3.2.n3
 - *Spritesheets* - Added **Convert Looping Effects to Spritesheets** (per player, on by default). Spritesheets save CPU work but keep every frame in graphics memory, often 10 to 40 times more than the video. Players with little graphics memory can turn it off to keep looping effects as videos; background preparation then stops too
 

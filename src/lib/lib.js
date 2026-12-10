@@ -385,6 +385,22 @@ export function make_array_unique(inArray) {
 	return Array.from(new Set(inArray));
 }
 
+/**
+ * Whether this client draws no Sequencer effects at all ("Enable Effects" off, or core Photosensitive Mode). Both
+ * settings reload Foundry when changed, so the answer is fixed for the session.
+ * @returns {boolean}
+ */
+export function effects_hidden_on_client() {
+	try {
+		return (
+			!game.settings.get(CONSTANTS.MODULE_NAME, "effectsEnabled") ||
+			!!game.settings.get("core", "photosensitiveMode")
+		);
+	} catch {
+		return false;
+	}
+}
+
 export function debug(msg, args = "") {
 	if (game.settings.get(CONSTANTS.MODULE_NAME, "debug"))
 		console.log(`DEBUG | Sequencer | ${msg}`, args);

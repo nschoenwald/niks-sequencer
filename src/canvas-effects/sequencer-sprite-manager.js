@@ -345,6 +345,7 @@ export class SequencerSpriteManager extends PIXI.Container {
 			tiling: false,
 			xray: false,
 			isPersisted: false,
+			holdMedia: false,
 		};
 		this.#file = file;
 	}
@@ -791,7 +792,8 @@ export class SequencerSpriteManager extends PIXI.Container {
 
 		if (this.#playbackControls) {
 			this.#playbackControls.destroy();
-		} else {
+		} else if (!this.#sharedSpriteConfig.holdMedia) {
+			// holdMedia: the effect isn't drawn on this client, so the video stays paused (no decoding).
 			controls?.play();
 		}
 		this.#playbackControls = controls;

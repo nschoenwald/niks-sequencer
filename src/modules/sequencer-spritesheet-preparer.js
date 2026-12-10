@@ -1,5 +1,5 @@
 import CONSTANTS from "../constants.js";
-import { debug } from "../lib/lib.js";
+import { debug, effects_hidden_on_client } from "../lib/lib.js";
 import SequencerFileCache from "./sequencer-file-cache.js";
 
 /**
@@ -187,11 +187,14 @@ const SpritesheetPreparer = {
 	},
 
 	/**
-	 * Whether this client turns looping video effects into spritesheets (client setting, default on). Off keeps them
-	 * as videos: more CPU for decoding, but only the current frame in GPU memory instead of all frames.
+	 * Whether this client turns looping video effects into spritesheets. Not when the client setting is off (keeps
+	 * them as videos: more CPU for decoding, but only the current frame in GPU memory instead of all frames), and not
+	 * when this client doesn't draw effects at all (Sequencer's "Enable Effects" off, Photosensitive Mode): the effects
+	 * still run there, invisibly, and a spritesheet would only cost CPU and graphics memory.
 	 * @returns {boolean}
 	 */
 	conversionEnabled() {
+		if (this._effectsHidden()) return false;
 		try {
 			return game.settings.get(CONSTANTS.MODULE_NAME, SETTING_CONVERSION) !== false;
 		} catch {
@@ -216,10 +219,7 @@ const SpritesheetPreparer = {
 	},
 
 	_effectsHidden() {
-		return (
-			!game.settings.get(CONSTANTS.MODULE_NAME, "effectsEnabled") ||
-			!!game.settings.get("core", "photosensitiveMode")
-		);
+		return effects_hidden_on_client();
 	},
 
 	/**
@@ -229,9 +229,9 @@ const SpritesheetPreparer = {
 	_blockedBy() {
 		const mode = this._mode();
 		if (mode === MODES.OFF) return "off";
+		if (this._effectsHidden()) return "effects hidden";
 		if (!this.conversionEnabled()) return "conversion off";
 		if (this._supported === false) return "unsupported";
-		if (this._effectsHidden()) return "effects hidden";
 		if (!canvas.ready) return "no scene";
 		const now = Date.now();
 		if (now - this._canvasReadyAt < WAIT.AFTER_CANVAS_READY) return "scene just loaded";

@@ -200,6 +200,10 @@
           "Label": "Allow players with the selected role and above to use the sidebar tools (they also need to be able to play effects)."
         }
       },
+      "SpritesheetConversion": {
+        "Title": "Convert Looping Effects to Spritesheets",
+        "Label": "Looping video effects are turned into GPU spritesheets, which saves CPU work but keeps every frame in graphics memory (often 10 to 40 times more than the video, up to 64 MB per animation). Turn this off on computers with little graphics memory to keep them as videos. Also stops background preparation. Applies to effects that start after the change."
+      },
       "SpritesheetPreparation": {
         "Title": "Prepare Animations in the Background",
         "Label": "Turns the looping animations this world uses (and those of your character's spells, if a module provides them) into GPU-friendly spritesheets ahead of time, so casting them later doesn't stall your game. Runs on one CPU core in quiet moments and pauses while effects play. The results are kept in your browser.",

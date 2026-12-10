@@ -101,6 +101,12 @@ const SequencerFileCache = {
     if (!inSrc.toLowerCase().endsWith(".webm")) {
       return
     }
+    // Recorded even where this client keeps videos, so the other clients still prepare the file.
+    SpritesheetPreparer.noteUsed(inSrc)
+    // Per client: spritesheets keep every frame in GPU memory; with little VRAM, playing the video is the better trade.
+    if (!SpritesheetPreparer.conversionEnabled()) {
+      return
+    }
     if (this._spritesheetGenerator == null) {
       this._spritesheetGenerator = import(
         "../lib/spritesheets/SpritesheetGenerator.js"
@@ -110,7 +116,6 @@ const SequencerFileCache = {
     if (!generator) {
       return
     }
-    SpritesheetPreparer.noteUsed(inSrc)
     let job = this._generateSpritesheetJobs.get(inSrc)
     if (!job) {
       this._activeSpritesheetJobs++

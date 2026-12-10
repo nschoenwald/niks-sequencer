@@ -1,5 +1,8 @@
 ## Changelog
 
+# Version 4.3.2.n3
+- *Spritesheets* - Added **Convert Looping Effects to Spritesheets** (per player, on by default). Spritesheets save CPU work but keep every frame in graphics memory, often 10 to 40 times more than the video. Players with little graphics memory can turn it off to keep looping effects as videos; background preparation then stops too
+
 # Version 4.3.2.n2
 - *Spritesheets* - Added **Prepare Animations in the Background** (per player, default *Outside combat*): looping video effects are turned into GPU spritesheets ahead of time instead of when they are first cast, so casting them later no longer stalls slower computers. It prepares the looping effects this world has played before and files other modules add, uses one CPU core, waits while effects play and stops at once when a combat starts
 - *Spritesheets* - Added the `sequencer.collectSpritesheetFiles` hook for modules to add files to prepare, and `Sequencer.SpritesheetPreparer`

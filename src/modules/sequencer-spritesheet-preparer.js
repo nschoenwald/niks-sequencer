@@ -19,10 +19,12 @@ import SequencerFileCache from "./sequencer-file-cache.js";
  *   transcoding, no textures). Files done are remembered in localStorage with their ETag / size and date, so later
  *   sessions skip them without downloading them.
  *
- * Nothing is prepared on clients that don't draw effects (Sequencer's "Enable Effects" off, Photosensitive Mode), or
+ * Nothing is prepared on clients that keep looping effects as videos (setting "Convert Looping Effects to
+ * Spritesheets" off, for computers with little graphics memory), that don't draw effects (Sequencer's "Enable Effects" off, Photosensitive Mode), or
  * where the browser can't make spritesheets (no https, no VideoDecoder).
  */
 
+const SETTING_CONVERSION = "spritesheet-conversion";
 const SETTING_MODE = "spritesheet-preparation";
 const SETTING_HISTORY = "spritesheet-preparation-history";
 const INDEX_KEY = "sequencer.preparedSpritesheets";
@@ -70,6 +72,16 @@ const SpritesheetPreparer = {
 	_historyTimer: null,
 
 	registerSettings() {
+		game.settings.register(CONSTANTS.MODULE_NAME, SETTING_CONVERSION, {
+			name: "SEQUENCER.Setting.SpritesheetConversion.Title",
+			hint: "SEQUENCER.Setting.SpritesheetConversion.Label",
+			scope: "client",
+			config: true,
+			type: Boolean,
+			default: true,
+			onChange: () => this._evaluate(),
+		});
+
 		game.settings.register(CONSTANTS.MODULE_NAME, SETTING_MODE, {
 			name: "SEQUENCER.Setting.SpritesheetPreparation.Title",
 			hint: "SEQUENCER.Setting.SpritesheetPreparation.Label",
@@ -174,6 +186,19 @@ const SpritesheetPreparer = {
 		this._historyTimer = setTimeout(() => this._saveHistory(), WAIT.HISTORY_SAVE);
 	},
 
+	/**
+	 * Whether this client turns looping video effects into spritesheets (client setting, default on). Off keeps them
+	 * as videos: more CPU for decoding, but only the current frame in GPU memory instead of all frames.
+	 * @returns {boolean}
+	 */
+	conversionEnabled() {
+		try {
+			return game.settings.get(CONSTANTS.MODULE_NAME, SETTING_CONVERSION) !== false;
+		} catch {
+			return true;
+		}
+	},
+
 	/* -------------------------------------------- */
 	/*  Scheduling                                  */
 	/* -------------------------------------------- */
@@ -204,6 +229,7 @@ const SpritesheetPreparer = {
 	_blockedBy() {
 		const mode = this._mode();
 		if (mode === MODES.OFF) return "off";
+		if (!this.conversionEnabled()) return "conversion off";
 		if (this._supported === false) return "unsupported";
 		if (this._effectsHidden()) return "effects hidden";
 		if (!canvas.ready) return "no scene";
@@ -230,7 +256,7 @@ const SpritesheetPreparer = {
 
 		const blocked = this._blockedBy();
 		// A combat or a setting change stops the file in progress at once; everything else waits for it to finish.
-		if (["off", "combat", "effects hidden"].includes(blocked)) {
+		if (["off", "conversion off", "combat", "effects hidden"].includes(blocked)) {
 			this._stop(blocked);
 			return;
 		}

@@ -1,6 +1,7 @@
 import CONSTANTS from "./constants.js";
 import { debug, user_can_do } from "./lib/lib.js";
 import RenderOptimizations from "./lib/render-optimizations.js";
+import SpritesheetPreparer from "./modules/sequencer-spritesheet-preparer.js";
 import { DatabaseViewerApp } from "./formapplications/database/database-viewer-app.js";
 import { EffectsUIApp } from "./formapplications/effects-ui/effects-ui-app.js";
 
@@ -94,6 +95,8 @@ export function registerSettings() {
     requiresReload: true,
     type: Boolean,
   });
+
+  SpritesheetPreparer.registerSettings();
 
   game.settings.register(CONSTANTS.MODULE_NAME, "user-effect-opacity", {
     name: "SEQUENCER.Setting.ExternalEffectOpacity.Title",

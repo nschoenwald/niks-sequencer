@@ -1,5 +1,9 @@
 ## Changelog
 
+# Version 4.3.2.n2
+- *Spritesheets* - Added **Prepare Animations in the Background** (per player, default *Outside combat*): looping video effects are turned into GPU spritesheets ahead of time instead of when they are first cast, so casting them later no longer stalls slower computers. It prepares the looping effects this world has played before and files other modules add, uses one CPU core, waits while effects play and stops at once when a combat starts
+- *Spritesheets* - Added the `sequencer.collectSpritesheetFiles` hook for modules to add files to prepare, and `Sequencer.SpritesheetPreparer`
+
 # Version 4.3.2.n1
 - *Fork* - Updated to Sequencer 4.3.2 (see below). All fixes and optimizations of this fork are kept
 

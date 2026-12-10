@@ -37,6 +37,7 @@ import PluginsManager from "./utils/plugins-manager.js";
 import SvelteDialog from "./formapplications/dialog/SvelteDialog.js"
 import ChangelogDialog from "./formapplications/dialog/changelog-dialog.svelte";
 import flagManager from "./utils/flag-manager.js";
+import SpritesheetPreparer from "./modules/sequencer-spritesheet-preparer.js";
 
 const PATREON_URL = "https://patreon.com/cw/fantasycomputerworks";
 const DISCORD_URL = "https://discord.gg/qFHQUwBZAz";
@@ -83,6 +84,7 @@ Hooks.once("ready", async function() {
   SequencerFoundryReplicator.registerHooks();
   SequencerMotionManager.registerHooks();
   InteractionManager.initialize();
+  SpritesheetPreparer.setup();
 });
 
 Hooks.on("canvasTearDown", () => {
@@ -132,6 +134,7 @@ function initializeModule() {
     DatabaseViewer: DatabaseViewerApp,
     Preloader: SequencerPreloader,
     EffectManager: SequencerEffectManager,
+    SpritesheetPreparer: SpritesheetPreparer,
     SoundManager: SequencerSoundManager,
     SectionManager: SequencerSectionManager,
     MotionManager: SequencerMotionManager,

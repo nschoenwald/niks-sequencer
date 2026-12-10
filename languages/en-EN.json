@@ -199,6 +199,13 @@
           "Title": "Sequencer: Use sidebar tools",
           "Label": "Allow players with the selected role and above to use the sidebar tools (they also need to be able to play effects)."
         }
+      },
+      "SpritesheetPreparation": {
+        "Title": "Prepare Animations in the Background",
+        "Label": "Turns the looping animations this world uses (and those of your character's spells, if a module provides them) into GPU-friendly spritesheets ahead of time, so casting them later doesn't stall your game. Runs on one CPU core in quiet moments and pauses while effects play. The results are kept in your browser.",
+        "Off": "Off",
+        "OutsideCombat": "Outside combat",
+        "Always": "Always"
       }
     },
     "Permission": {

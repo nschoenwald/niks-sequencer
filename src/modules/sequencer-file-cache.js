@@ -1,5 +1,6 @@
 import CONSTANTS from "../constants.js"
 import { debug } from "../lib/lib.js"
+import SpritesheetPreparer from "./sequencer-spritesheet-preparer.js"
 
 const SequencerFileCache = {
   /** @type {Map<string, { blob: Blob }>} */
@@ -14,6 +15,8 @@ const SequencerFileCache = {
 
   /** @type {Promise<import("../lib/spritesheets/SpritesheetGenerator.js").SpritesheetGenerator> | null} */
   _spritesheetGenerator: null,
+  /** Spritesheets being made right now for effects on screen (background preparation waits for them) */
+  _activeSpritesheetJobs: 0,
 
   /**
    *
@@ -107,8 +110,10 @@ const SequencerFileCache = {
     if (!generator) {
       return
     }
+    SpritesheetPreparer.noteUsed(inSrc)
     let job = this._generateSpritesheetJobs.get(inSrc)
     if (!job) {
+      this._activeSpritesheetJobs++
       job = new Promise(async (resolve) => {
         const timeStart = Date.now()
 
@@ -147,6 +152,8 @@ const SequencerFileCache = {
           `Spritesheets | ${inSrc} generated in ${time}s. ${w}x${h} ${megaBytes}mb`,
         )
         resolve({ spritesheet, scale })
+      }).finally(() => {
+        this._activeSpritesheetJobs--
       })
       this._generateSpritesheetJobs.set(inSrc, job)
     }

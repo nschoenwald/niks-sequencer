@@ -25,6 +25,7 @@ Compared to Sequencer 4.3.2:
 - **Effects:** `bindVisibility` follows hidden templates and regions.
 - **Animations:** token updates sent close together are applied in order, so none get lost.
 - **Spritesheets:** a video decoder failure ends the conversion instead of hanging.
+- **Prepared animations:** looping video effects are turned into GPU spritesheets ahead of time, in quiet moments, instead of when they are first cast. Setting **Prepare Animations in the Background** (per player): *Outside combat* (default), *Always* or *Off*. It prepares the looping effects this world has played before, plus files other modules add (Nik's Animation Dedupe adds the looping animations of your character's spells). It uses one CPU core, waits while effects play, and stops at once when a combat starts. Needs https. For modules: add files with the `sequencer.collectSpritesheetFiles` hook (`collector.add(fileOrDatabasePath, priority)`, `collector.wait(promise)`); status with `Sequencer.SpritesheetPreparer.status()`.
 - **Rendering optimizations** (can be turned off with the **Enable Rendering Optimizations** setting): mask caching, skipping effects with filters or masks while off-screen, no video uploads for hidden or off-screen video effects.
 - **Less work per frame:** sounds placed on the canvas, attached `.stretchTo()` effects, effect animations, hooks for attached objects, video visibility checks, `.motion()` and reading saved persistent effects.
 

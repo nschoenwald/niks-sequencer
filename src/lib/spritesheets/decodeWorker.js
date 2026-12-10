@@ -11,16 +11,28 @@ import { Ktx2FileCache } from "./ktx2FileCache.js";
 let ktx2FileCache = new Ktx2FileCache();
 let compressorPromise = SpritesheetCompressor.create(ktx2FileCache);
 onmessage = async function (e) {
+	if (e.data?.type === "HasCachedSpritesheet") {
+		// Cache keys are relative URLs resolved against this worker's location, so the check runs here.
+		let cached = false;
+		try {
+			cached = await ktx2FileCache.hasEntries(e.data.payload.file);
+		} catch {
+			cached = false;
+		}
+		postMessage({ id: e.data.id, type: "CacheChecked", payload: { cached } });
+		return;
+	}
 	if (e.data?.type === "CreateSpritesheet") {
 		const id = e.data.id;
+		const file = e.data.payload.file ?? id;
 		let result;
 		try {
-			result = await decodeWebm(e.data.payload.buffer, e.data.payload.minimumScale, id);
+			result = await decodeWebm(e.data.payload.buffer, e.data.payload.minimumScale, file, !!e.data.payload.prepareOnly);
 		} catch (error) {
 			// always answer, the generator only frees this worker after a response
 			result = errorResponse(error instanceof Error ? error.message : String(error));
 		}
-		if (result.type === "Cancel") {
+		if (result.type === "Cancel" || result.type === "Prepared") {
 			postMessage({ id, ...result });
 		} else if (result.type === "SpritesheetCreated") {
 			postMessage(
@@ -44,9 +56,10 @@ function errorResponse(message) {
  * @param {ArrayBuffer} buffer
  * @param {number} minimumScale
  * @param {string} id
+ * @param {boolean} [prepareOnly]   Only fill the cache (background preparation): no GPU transcoding, no texture data back
  * @returns {Promise<SpritesheetDataFromWorker>}
  */
-async function decodeWebm(buffer, minimumScale, id) {
+async function decodeWebm(buffer, minimumScale, id, prepareOnly = false) {
 	/** @type {import("./TextureCompressor").CompressedTextureData | undefined} */
 	let compressedSheet;
 	const data = new Uint8Array(buffer);
@@ -59,6 +72,12 @@ async function decodeWebm(buffer, minimumScale, id) {
 	/** @type {CompressedSpritesheet} */
 	let sheet;
 
+	if (prepareOnly && !compressor.canTranscode()) {
+		return errorResponse("This browser can't use compressed textures");
+	}
+	if (ktx2Buffer && spritesheetData && prepareOnly) {
+		return { type: "Prepared", payload: { cached: true, scale: spritesheetData.scale } };
+	}
 	if (ktx2Buffer && spritesheetData) {
 		compressedSheet = await compressor.transcodeKtx2Buffer(ktx2Buffer);
 		if (!compressedSheet) {
@@ -111,7 +130,14 @@ async function decodeWebm(buffer, minimumScale, id) {
 			return errorResponse("Could not get frameRate for video file");
 		}
 
-		ktx2FileCache.saveSpritesToCache(id, sourceHash, { sprites: packedSheet.sprites, frameRate, scale: packedSheet.scale });
+		await ktx2FileCache.saveSpritesToCache(id, sourceHash, { sprites: packedSheet.sprites, frameRate, scale: packedSheet.scale });
+		if (prepareOnly) {
+			const ktx2File = await compressor.encodeToCache(packedSheet.imageBuffer, sourceHash, packedSheet.w, packedSheet.h, id);
+			if (!ktx2File) {
+				return errorResponse("Could not encode spritesheet to compressed texture");
+			}
+			return { type: "Prepared", payload: { cached: false, scale: packedSheet.scale } };
+		}
 		
 		compressedSheet = await compressor.getCompressedRessourceInfo(
 			packedSheet.imageBuffer,
@@ -140,7 +166,9 @@ async function decodeWebm(buffer, minimumScale, id) {
  */
 /**
  * @typedef {| { type: 'Cancel'; payload: { message: string } }
- * 	| { type: 'SpritesheetCreated'; payload: { sheet: CompressedSpritesheet } }} SpritesheetDataFromWorker
+ * 	| { type: 'SpritesheetCreated'; payload: { sheet: CompressedSpritesheet } }
+ * 	| { type: 'Prepared'; payload: { cached: boolean; scale: number } }
+ * 	| { type: 'CacheChecked'; payload: { cached: boolean } }} SpritesheetDataFromWorker
  */
 /** @typedef {SpritesheetMessageBase & SpritesheetDataFromWorker} SpritesheetMessageFromWorker */
 /**

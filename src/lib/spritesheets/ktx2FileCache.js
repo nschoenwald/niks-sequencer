@@ -95,6 +95,24 @@ export class Ktx2FileCache {
 	}
 
 	/**
+	 * Whether a spritesheet for this file is in the cache, without checking that it matches the file's current
+	 * content (that needs the file). Used by background preparation to skip files it already prepared.
+	 * @param {string} id
+	 * @returns {Promise<boolean>}
+	 */
+	async hasEntries(id) {
+		const cacheStorage = await ktx2FileCache.catch(() => null);
+		if (!cacheStorage) {
+			return false;
+		}
+		const [ktx, sprites] = await Promise.all([
+			cacheStorage.match(this.#getKtxFileCacheRequest(id, "")),
+			cacheStorage.match(this.#getSpriteDataCacheRequest(id, "")),
+		]);
+		return !!ktx && !!sprites;
+	}
+
+	/**
 	 * @param {string} id
 	 * @param {string} hash
 	 * @returns {Promise<Uint8Array | undefined>}

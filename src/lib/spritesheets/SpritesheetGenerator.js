@@ -15,12 +15,19 @@ export class SpritesheetGenerator {
 	#jobMessageCallbacks = new Map();
 	/** @type {WorkerId[]} */
 	#workerFreeCallbacks = [];
+	/** Set by terminate(): the workers are gone and every job is answered with STOPPED. */
+	#terminated = false;
+	#nextJobNumber = 0;
+
+	/** Cancel message of jobs ended by terminate() */
+	static STOPPED = "Stopped";
 
 	/**
 	 * @static
+	 * @param {{ workerCount?: number }} [options]   workerCount: fixed number of workers (default: half the free cores)
 	 * @return {SpritesheetGenerator | undefined}
 	 */
-	static create() {
+	static create(options = {}) {
 		if (!window.isSecureContext) {
 			console.warn(
 				"Cannot initialize Spritesheet Generator. Secure Context Required. Serve Foundry VTT over a https connection to enable Spritesheet Generator"
@@ -33,11 +40,14 @@ export class SpritesheetGenerator {
 			);
 			return undefined;
 		}
-		return new SpritesheetGenerator();
+		return new SpritesheetGenerator(options);
 	}
 
-	constructor() {
-		const workerCount = Math.max(Math.floor((navigator.hardwareConcurrency - 2) / 2), 1);
+	/**
+	 * @param {{ workerCount?: number }} [options]
+	 */
+	constructor({ workerCount } = {}) {
+		workerCount = Math.max(workerCount ?? Math.floor((navigator.hardwareConcurrency - 2) / 2), 1);
 		for (let i = 0; i < workerCount; i++) {
 			const workerId = String(i);
 			const worker = new DecodeWorker();
@@ -77,6 +87,9 @@ export class SpritesheetGenerator {
 	 * @returns {Promise<Worker>}
 	 */
 	async #getWorker() {
+		if (this.#terminated) {
+			return null;
+		}
 		let workerId = this.#freeWorkers.pop();
 		if (!workerId) {
 			workerId = await new Promise((resolve) => {
@@ -86,7 +99,82 @@ export class SpritesheetGenerator {
 				this.#workerFreeCallbacks.push(workerFreeCallback);
 			});
 		}
-		return this.#workers[workerId];
+		return workerId == null ? null : this.#workers[workerId];
+	}
+
+	/**
+	 * Stops all workers at once, also in the middle of a job. Pending jobs resolve as cancelled with
+	 * SpritesheetGenerator.STOPPED. The generator can't be used afterwards.
+	 */
+	terminate() {
+		if (this.#terminated) {
+			return;
+		}
+		this.#terminated = true;
+		for (const worker of Object.values(this.#workers)) {
+			worker.terminate();
+		}
+		this.#workers = {};
+		this.#freeWorkers = [];
+		const callbacks = [...this.#jobMessageCallbacks.entries()];
+		this.#jobMessageCallbacks.clear();
+		for (const [id, callback] of callbacks) {
+			callback({ id, type: "Cancel", payload: { message: SpritesheetGenerator.STOPPED } });
+		}
+		for (const waiting of this.#workerFreeCallbacks.splice(0)) {
+			waiting(null);
+		}
+	}
+
+	get terminated() {
+		return this.#terminated;
+	}
+
+	/**
+	 * Sends one message to a free worker and waits for its answer.
+	 * @param {string} jobId
+	 * @param {object} message
+	 * @param {Transferable[]} [transfer]
+	 * @returns {Promise<SpritesheetMessageFromWorker>}
+	 */
+	async #send(jobId, message, transfer = []) {
+		const worker = await this.#getWorker();
+		if (!worker) {
+			return { id: jobId, type: "Cancel", payload: { message: SpritesheetGenerator.STOPPED } };
+		}
+		const finishedPromise = new Promise((resolve) => {
+			this.#jobMessageCallbacks.set(jobId, (answer) => resolve(answer));
+		});
+		worker.postMessage({ id: jobId, ...message }, { transfer });
+		return finishedPromise;
+	}
+
+	/**
+	 * Background preparation: decodes, packs and encodes the video into the browser cache, without creating a
+	 * texture. A file that is already cached only costs reading its cache entry.
+	 * @param {{ buffer: ArrayBuffer; id: string }} params   id: the file path, as effects request it
+	 * @returns {Promise<{ prepared: boolean; cached?: boolean; scale?: number; message?: string }>}
+	 */
+	async prepareFromBuffer({ buffer, id }) {
+		const result = await this.#send(
+			`prepare-${this.#nextJobNumber++}`,
+			{ type: "CreateSpritesheet", payload: { buffer, minimumScale: 0, file: id, prepareOnly: true } },
+			[buffer.buffer ?? buffer]
+		);
+		if (result.type === "Prepared") {
+			return { prepared: true, cached: result.payload.cached, scale: result.payload.scale };
+		}
+		return { prepared: false, message: result.type === "Cancel" ? result.payload.message : "Unexpected answer" };
+	}
+
+	/**
+	 * Whether the cache holds a spritesheet for this file (not checked against the file's current content).
+	 * @param {string} id   the file path
+	 * @returns {Promise<boolean>}
+	 */
+	async isCached(id) {
+		const result = await this.#send(`check-${this.#nextJobNumber++}`, { type: "HasCachedSpritesheet", payload: { file: id } });
+		return result.type === "CacheChecked" && !!result.payload.cached;
 	}
 	/**
 	 * @param {string} id
@@ -95,17 +183,7 @@ export class SpritesheetGenerator {
 	 * @returns {Promise<SpritesheetMessageFromWorker>}
 	 */
 	async #postJob(id, buffer, minimumScale) {
-		let worker = await this.#getWorker();
-		const finishedPromise = new Promise((resolve) => {
-			this.#jobMessageCallbacks.set(id, (message) => resolve(message));
-		});
-		worker.postMessage(
-			{ id, type: "CreateSpritesheet", payload: { buffer, minimumScale } },
-			{
-				transfer: [buffer.buffer ?? buffer],
-			}
-		);
-		return finishedPromise;
+		return this.#send(id, { type: "CreateSpritesheet", payload: { buffer, minimumScale } }, [buffer.buffer ?? buffer]);
 	}
 	/**
 	 * @param {string} url

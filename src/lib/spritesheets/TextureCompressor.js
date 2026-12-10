@@ -71,8 +71,34 @@ export class SpritesheetCompressor {
 	 * @returns {Promise<CompressedTextureData | undefined>}
 	 */
 	async getCompressedRessourceInfo(imageBuffer, sourceHash, width, height, id) {
-		const format = this.#getTranscoderFormat();
-		if (!format) {
+		const ktx2Buffer = await this.encodeToCache(imageBuffer, sourceHash, width, height, id);
+		if (!ktx2Buffer) {
+			return;
+		}
+		return this.transcodeKtx2Buffer(ktx2Buffer);
+	}
+
+	/**
+	 * Whether this browser's GPU can use a compressed spritesheet at all.
+	 * @returns {boolean}
+	 */
+	canTranscode() {
+		return !!this.#getTranscoderFormat();
+	}
+
+	/**
+	 * Encodes the packed image to KTX2 and stores it in the cache, without transcoding it for the GPU.
+	 * Used directly by background preparation, where nothing is drawn yet.
+	 *
+	 * @param {ArrayBuffer} imageBuffer
+	 * @param {string} sourceHash
+	 * @param {number} width
+	 * @param {number} height
+	 * @param {string} id
+	 * @returns {Promise<Uint8Array | undefined>} the KTX2 file
+	 */
+	async encodeToCache(imageBuffer, sourceHash, width, height, id) {
+		if (!this.canTranscode()) {
 			return;
 		}
 
@@ -89,7 +115,7 @@ export class SpritesheetCompressor {
 		ktx2Buffer = ktx2Buffer.slice(0, encodedBytes);
 
 		await this.#ktx2FileCache.saveKtxFileToCache(id, sourceHash, ktx2Buffer);
-		return this.transcodeKtx2Buffer(ktx2Buffer);
+		return ktx2Buffer;
 	}
 
 	/**

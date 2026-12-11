@@ -1,5 +1,8 @@
 ## Changelog
 
+# Version 4.3.2.n5
+- *Effects* - Clients with **Enable Effects** turned off or Photosensitive Mode on no longer download the videos of the effects they don't show. They only read the start of each file to learn its length, so effects keep their timing while saving bandwidth and memory. Preloading also skips videos on these clients
+
 # Version 4.3.2.n4
 - *Effects* - Clients with **Enable Effects** turned off or Photosensitive Mode on no longer play the videos of the effects they don't show. The effects still run invisibly with their timing, so sequences and other modules work as before, but the computer no longer decodes them. Effects with their own sound keep playing
 - *Spritesheets* - Such clients also no longer turn looping effects into spritesheets, which only cost CPU and graphics memory

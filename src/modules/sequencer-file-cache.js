@@ -1,10 +1,12 @@
 import CONSTANTS from "../constants.js"
-import { debug } from "../lib/lib.js"
+import { debug, effects_hidden_on_client } from "../lib/lib.js"
 import SpritesheetPreparer from "./sequencer-spritesheet-preparer.js"
 
 const SequencerFileCache = {
   /** @type {Map<string, { blob: Blob }>} */
   _videos: new Map(),
+  /** @type {Map<string, Promise<{ duration: number, width: number, height: number } | null>>} */
+  _videoMetadata: new Map(),
   _preloadedFiles: new Set(),
   _totalCacheSize: 0,
   _validTypes: ["video/webm", "video/x-webm", "application/octet-stream", "binary/octet-stream"],
@@ -56,6 +58,53 @@ const SequencerFileCache = {
     return entry.blob
   },
 
+  /**
+   * Reads only a video's length and size from the start of the file, without downloading it into the cache.
+   * Used on clients that don't draw effects, where an effect needs its duration but never shows a frame.
+   * Resolves to null when the browser can't tell (no duration in the header, or the file fails to load), so callers
+   * fall back to the full download. Results are kept for the session.
+   *
+   * @param {string} inSrc
+   * @returns {Promise<{ duration: number, width: number, height: number } | null>}
+   */
+  loadVideoMetadata(inSrc) {
+    let pending = this._videoMetadata.get(inSrc)
+    if (pending) return pending
+    pending = new Promise((resolve) => {
+      const video = document.createElement("video")
+      let timeout = null
+      const finish = (result) => {
+        clearTimeout(timeout)
+        video.onloadedmetadata = null
+        video.onerror = null
+        video.removeAttribute("src")
+        video.load()
+        resolve(result)
+      }
+      video.preload = "metadata"
+      video.muted = true
+      video.onloadedmetadata = () => {
+        const { duration, videoWidth: width, videoHeight: height } = video
+        const valid = Number.isFinite(duration) && duration > 0 && width > 0 && height > 0
+        finish(valid ? { duration, width, height } : null)
+      }
+      video.onerror = () => finish(null)
+      timeout = setTimeout(() => finish(null), 20000)
+      video.src = inSrc
+    })
+    // A failed read may work later (network); only successes stay cached.
+    pending.then((result) => {
+      if (!result) this._videoMetadata.delete(inSrc)
+    })
+    this._videoMetadata.set(inSrc, pending)
+    return pending
+  },
+
+  /** @param {string} inSrc */
+  hasCachedVideo(inSrc) {
+    return this._videos.has(inSrc)
+  },
+
   srcExists(inSrc) {
     if (this._preloadedFiles.has(inSrc)) {
       return true
@@ -65,6 +114,8 @@ const SequencerFileCache = {
 
   async loadFile(inSrc, preload = false) {
     if (inSrc.toLowerCase().endsWith(".webm")) {
+      // Clients that don't draw effects only read the header when the effect plays; preloading the video is wasted.
+      if (preload && effects_hidden_on_client()) return true
       let blob = await this.loadVideo(inSrc)
       if (!blob) return false
       this._preloadedFiles.add(inSrc)

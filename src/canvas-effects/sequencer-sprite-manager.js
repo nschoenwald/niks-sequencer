@@ -53,6 +53,38 @@ class VideoAsset extends Asset {
 		this.texture.destroy(true);
 	}
 }
+/**
+ * Stands in for a video on a client that doesn't draw effects: only its length and size were read, from the start of
+ * the file. The texture is an empty render texture of the video's size; it takes no GPU memory until something renders
+ * it, which a hidden effect never does.
+ */
+class HeldVideoAsset extends Asset {
+	/** @type {string} */
+	filepath;
+
+	/** @type {PIXI.Texture} */
+	texture;
+
+	/** @type {number} */
+	duration;
+
+	/**
+	 * @param {object} params
+	 * @param {string} params.filepath
+	 * @param {number} params.duration
+	 * @param {number} params.width
+	 * @param {number} params.height
+	 */
+	constructor({ filepath, duration, width, height }) {
+		super();
+		this.filepath = filepath;
+		this.duration = duration;
+		this.texture = PIXI.RenderTexture.create({ width, height });
+	}
+	destroy() {
+		this.texture.destroy(true);
+	}
+}
 class VideoSpritesheetAsset extends Asset {
 	/** @type {string} */
 	filepath;
@@ -209,6 +241,55 @@ class VideoPlaybackControls extends PlaybackControls {
 	}
 }
 
+/**
+ * Playback controls of a HeldVideoAsset: the video never plays, so the playback time stays where it is set.
+ */
+class HeldVideoPlaybackControls extends PlaybackControls {
+	#duration;
+	#currentTime = 0;
+	#loop = false;
+	#volume = 0;
+	#playbackRate = 1;
+
+	/** @param {number} duration */
+	constructor(duration) {
+		super();
+		this.#duration = duration;
+	}
+	async play() {}
+	stop() {}
+	get duration() {
+		return this.#duration;
+	}
+	get isPlaying() {
+		return false;
+	}
+	get loop() {
+		return this.#loop;
+	}
+	set loop(value) {
+		this.#loop = !!value;
+	}
+	get volume() {
+		return this.#volume;
+	}
+	set volume(value) {
+		this.#volume = value;
+	}
+	get currentTime() {
+		return this.#currentTime;
+	}
+	set currentTime(value) {
+		this.#currentTime = Math.min(Math.max(Number(value) || 0, 0), this.#duration);
+	}
+	get playbackRate() {
+		return this.#playbackRate;
+	}
+	set playbackRate(value) {
+		this.#playbackRate = value;
+	}
+	destroy() {}
+}
 class SpritePlaybackControls extends PlaybackControls {
 	/** @type {AnimatedSpriteMesh} */
 	#sprite;
@@ -535,7 +616,8 @@ export class SequencerSpriteManager extends PIXI.Container {
 	 * @param {string[]} filePaths
 	 */
 	preloadFiles(filePaths) {
-		if (this.#activeAssetPath === "TEXT" || !this.#file || this.#file.isFlipbook) {
+		// A held effect is never drawn, so it never needs a neighbouring distance variant ready.
+		if (this.#sharedSpriteConfig.holdMedia || this.#activeAssetPath === "TEXT" || !this.#file || this.#file.isFlipbook) {
 			return Promise.resolve();
 		}
 		return Promise.allSettled(filePaths.map((filePath) => this.#getOrLoadAsset(filePath)));
@@ -634,6 +716,7 @@ export class SequencerSpriteManager extends PIXI.Container {
 	get hasAnimatedMedia() {
 		return (
 			this.activeAsset instanceof VideoAsset ||
+			this.activeAsset instanceof HeldVideoAsset ||
 			this.activeAsset instanceof VideoSpritesheetAsset ||
 			this.activeAsset instanceof FlipbookAsset
 		);
@@ -725,6 +808,19 @@ export class SequencerSpriteManager extends PIXI.Container {
 		if (this.#file && this.#file.isFlipbook) {
 			return this.#loadFlipbook(this.#file.getAllFiles(), this.#file.originalMetadata);
 		}
+		// holdMedia: the effect isn't drawn on this client and needs only the video's length. Read it from the file's
+		// header instead of downloading the whole video (unless it is already in the cache).
+		if (
+			this.#sharedSpriteConfig.holdMedia &&
+			!this.#sharedSpriteConfig.texture &&
+			filepath.toLowerCase().endsWith(".webm") &&
+			!SequencerFileCache.hasCachedVideo(filepath)
+		) {
+			const metadata = await SequencerFileCache.loadVideoMetadata(filepath);
+			if (metadata) {
+				return new HeldVideoAsset({ filepath, ...metadata });
+			}
+		}
 		const texture = this.#sharedSpriteConfig.texture ?? await SequencerFileCache.loadFile(filepath);
 		// disable mipmaps if using compressed textures and no level information is given.
 		// for some reason, the integrated basis_universal transcoder does not set this
@@ -761,7 +857,7 @@ export class SequencerSpriteManager extends PIXI.Container {
 	}
 
 	/**
-	 * @param {VideoAsset | VideoSpritesheetAsset | TextureAsset | FlipbookAsset} nextAsset
+	 * @param {VideoAsset | HeldVideoAsset | VideoSpritesheetAsset | TextureAsset | FlipbookAsset} nextAsset
 	 * @param {{ syncTime?: boolean }} [options] - `syncTime: false` keeps the next asset's own playback time
 	 * @returns
 	 */
@@ -773,6 +869,9 @@ export class SequencerSpriteManager extends PIXI.Container {
 		if (nextAsset instanceof VideoAsset) {
 			view = new TilingSpriteMesh(nextAsset.texture, { isVisionMaskingEnabled, tiling });
 			controls = new VideoPlaybackControls(nextAsset.video, nextAsset.texture);
+		} else if (nextAsset instanceof HeldVideoAsset) {
+			view = new TilingSpriteMesh(nextAsset.texture, { isVisionMaskingEnabled, tiling });
+			controls = new HeldVideoPlaybackControls(nextAsset.duration);
 		} else if (nextAsset instanceof VideoSpritesheetAsset || nextAsset instanceof FlipbookAsset) {
 			view = new AnimatedSpriteMesh(nextAsset.frameObjects, {
 				autoUpdate: true,

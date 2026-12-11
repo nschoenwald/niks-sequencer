@@ -14,6 +14,19 @@ const SequencerFileCache = {
   _spritesheets: new Map(),
   /** @type {Map<string, Promise<{spritesheet: PIXI.Spritesheet, scale: number}> | null>} */
   _generateSpritesheetJobs: new Map(),
+  /** Files whose job in _generateSpritesheetJobs only reads the browser cache (one-shot effects) */
+  _cacheOnlyJobs: new Set(),
+  /** @type {Map<string, number>} scale of each loaded spritesheet, kept for the warm cache */
+  _spritesheetScales: new Map(),
+  /**
+   * Spritesheets no effect uses any more, newest last. Their GPU texture is freed, but the compressed data stays in
+   * RAM, so the next effect with the same file only uploads it again (no video decoding, no transcoding).
+   * @type {Map<string, { sheet: PIXI.Spritesheet, scale: number, bytes: number }>}
+   */
+  _warmSpritesheets: new Map(),
+  _warmSpritesheetBytes: 0,
+  /** RAM the warm spritesheets may use, in bytes */
+  WARM_SPRITESHEET_BUDGET: 256 * 1024 * 1024,
 
   /** @type {Promise<import("../lib/spritesheets/SpritesheetGenerator.js").SpritesheetGenerator> | null} */
   _spritesheetGenerator: null,
@@ -145,19 +158,27 @@ const SequencerFileCache = {
    * @param {string} inSrc
    * @param {Object} options
    * @param {number} options.minimumScale
+   * @param {boolean} [options.cacheOnly]  One-shot effects: only use a spritesheet that was prepared before (browser
+   *   cache) or is still loaded or warm. Never converts: a conversion takes longer than the effect lasts.
    * @return {Promise<PIXI.Spritesheet | undefined>} the compiled spritesheet or
    * undefined if it cannot be generated
    */
-  async requestCompiledSpritesheet(inSrc, { minimumScale }) {
+  async requestCompiledSpritesheet(inSrc, { minimumScale, cacheOnly = false }) {
     if (!inSrc.toLowerCase().endsWith(".webm")) {
       return
     }
     // Recorded even where this client keeps videos, so the other clients still prepare the file.
-    SpritesheetPreparer.noteUsed(inSrc)
+    // One-shot effects aren't recorded: modules list the ones worth preparing (sequencer.collectSpritesheetFiles).
+    if (!cacheOnly) SpritesheetPreparer.noteUsed(inSrc)
     // Per client: spritesheets keep every frame in GPU memory; with little VRAM, playing the video is the better trade.
     // Clients that don't draw effects (Enable Effects off, Photosensitive Mode) never convert either.
     if (!SpritesheetPreparer.conversionEnabled()) {
       return
+    }
+    const warm = this._takeWarmSpritesheet(inSrc)
+    if (warm) {
+      this._generateSpritesheetJobs.set(inSrc, Promise.resolve(warm))
+      this._cacheOnlyJobs.delete(inSrc)
     }
     if (this._spritesheetGenerator == null) {
       this._spritesheetGenerator = import(
@@ -169,6 +190,31 @@ const SequencerFileCache = {
       return
     }
     let job = this._generateSpritesheetJobs.get(inSrc)
+    // A looping effect must not settle for a cache-only job that finds nothing: wait for it, then convert.
+    if (job && !cacheOnly && this._cacheOnlyJobs.has(inSrc)) {
+      if (await job) {
+        // Found in the cache: as good as a conversion.
+        this._cacheOnlyJobs.delete(inSrc)
+      } else {
+        job = this._generateSpritesheetJobs.get(inSrc)
+        if (this._cacheOnlyJobs.has(inSrc)) job = undefined
+      }
+    }
+    if (!job && cacheOnly) {
+      this._activeSpritesheetJobs++
+      this._cacheOnlyJobs.add(inSrc)
+      job = this._readCachedSpritesheet(generator, inSrc, minimumScale).finally(() => {
+        this._activeSpritesheetJobs--
+      })
+      this._generateSpritesheetJobs.set(inSrc, job)
+      job.then((result) => {
+        // Nothing prepared yet: forget the job, so a later effect checks again (preparation may have run since).
+        if (!result && this._generateSpritesheetJobs.get(inSrc) === job) {
+          this._generateSpritesheetJobs.delete(inSrc)
+          this._cacheOnlyJobs.delete(inSrc)
+        }
+      })
+    }
     if (!job) {
       this._activeSpritesheetJobs++
       job = new Promise(async (resolve) => {
@@ -208,6 +254,7 @@ const SequencerFileCache = {
         debug(
           `Spritesheets | ${inSrc} generated in ${time}s. ${w}x${h} ${megaBytes}mb`,
         )
+        this._spritesheetScales.set(inSrc, scale)
         resolve({ spritesheet, scale })
       }).finally(() => {
         this._activeSpritesheetJobs--
@@ -223,6 +270,80 @@ const SequencerFileCache = {
       return undefined
     }
     return result?.spritesheet
+  },
+
+  /**
+   * One-shot effects: loads the spritesheet only if background preparation (or an earlier looping effect) already put
+   * it in the browser cache. The video is in memory anyway, because the effect starts playing it.
+   * @param {import("../lib/spritesheets/SpritesheetGenerator.js").SpritesheetGenerator} generator
+   * @param {string} inSrc
+   * @param {number} minimumScale
+   * @returns {Promise<{ spritesheet: PIXI.Spritesheet, scale: number } | null>}
+   */
+  async _readCachedSpritesheet(generator, inSrc, minimumScale) {
+    try {
+      if (!(await generator.isCached(inSrc))) return null
+      const blob = await this.loadVideo(inSrc)
+      if (!blob) return null
+      const buffer = await blob.arrayBuffer()
+      const timeStart = Date.now()
+      const result = await generator.spritesheetFromBuffer({ buffer, id: inSrc, minimumScale, cacheOnly: true })
+      this._spritesheetScales.set(inSrc, result.scale)
+      debug(`Spritesheets | ${inSrc} read from the cache for a one-shot effect in ${Date.now() - timeStart}ms`)
+      return result
+    } catch (error) {
+      // "Not prepared" (the file changed since it was prepared) or a stopped worker: the effect stays a video.
+      debug(`Spritesheets | ${inSrc} not used for a one-shot effect: ${error}`)
+      return null
+    }
+  },
+
+  /**
+   * @param {string} inSrc
+   * @returns {{ spritesheet: PIXI.Spritesheet, scale: number } | null}
+   */
+  _takeWarmSpritesheet(inSrc) {
+    const entry = this._warmSpritesheets.get(inSrc)
+    if (!entry) return null
+    this._warmSpritesheets.delete(inSrc)
+    this._warmSpritesheetBytes -= entry.bytes
+    this._spritesheetScales.set(inSrc, entry.scale)
+    return { spritesheet: entry.sheet, scale: entry.scale }
+  },
+
+  /**
+   * Keeps an unused spritesheet's compressed data in RAM and frees its GPU texture. PIXI uploads it again when an
+   * effect draws it.
+   * @param {string} inSrc
+   * @param {PIXI.Spritesheet} sheet
+   * @returns {boolean} false if it can't be kept (then the caller destroys it)
+   */
+  _keepWarm(inSrc, sheet) {
+    // Only spritesheets made here (conversion or browser cache). Pre-made ones come from PIXI.Assets, which would hand
+    // out the same object again while it sits here.
+    if (!this._spritesheetScales.has(inSrc)) return false
+    const baseTexture = sheet?.baseTexture
+    const levels = baseTexture?.resource?._levelBuffers
+    if (!baseTexture || baseTexture.destroyed || !Array.isArray(levels) || sheet.linkedSheets?.length) return false
+    const bytes = levels.reduce((acc, level) => acc + (level.levelBuffer?.byteLength ?? 0), 0)
+    if (!bytes || bytes > this.WARM_SPRITESHEET_BUDGET) return false
+    baseTexture.dispose()
+    this._warmSpritesheets.set(inSrc, { sheet, scale: this._spritesheetScales.get(inSrc) ?? 1, bytes })
+    this._warmSpritesheetBytes += bytes
+    while (this._warmSpritesheetBytes > this.WARM_SPRITESHEET_BUDGET && this._warmSpritesheets.size) {
+      const [oldSrc, oldEntry] = this._warmSpritesheets.entries().next().value
+      this._warmSpritesheets.delete(oldSrc)
+      this._warmSpritesheetBytes -= oldEntry.bytes
+      this._destroySpritesheet(oldSrc, oldEntry.sheet)
+    }
+    return true
+  },
+
+  /** Drops all warm spritesheets (frees their RAM). */
+  clearWarmSpritesheets() {
+    for (const [src, entry] of this._warmSpritesheets) this._destroySpritesheet(src, entry.sheet)
+    this._warmSpritesheets.clear()
+    this._warmSpritesheetBytes = 0
   },
 
   registerSpritesheet(inSrc, inSpriteSheet) {
@@ -250,9 +371,21 @@ const SequencerFileCache = {
       return
     }
     this._generateSpritesheetJobs.delete(inSrc)
+    this._cacheOnlyJobs.delete(inSrc)
     this._spritesheets.delete(inSrc)
     /** @type {PIXI.Spritesheet} */
     const sheet = existingSheetRef[0]
+    if (this._keepWarm(inSrc, sheet)) return
+    return this._destroySpritesheet(inSrc, sheet)
+  },
+
+  /**
+   * @param {string} inSrc
+   * @param {PIXI.Spritesheet} sheet
+   */
+  async _destroySpritesheet(inSrc, sheet) {
+    // A newer load of the same file may have registered a different sheet meanwhile; the scale is per file.
+    if (!this._spritesheets.has(inSrc)) this._spritesheetScales.delete(inSrc)
     const relatedPacks = sheet.data?.meta?.related_multi_packs ?? []
     const relatedSheets = sheet.linkedSheets
     // const packsSize = Math.max(relatedPacks.length, relatedSheets.length)

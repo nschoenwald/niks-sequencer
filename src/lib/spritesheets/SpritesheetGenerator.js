@@ -182,8 +182,8 @@ export class SpritesheetGenerator {
 	 * @param {number} minimumScale
 	 * @returns {Promise<SpritesheetMessageFromWorker>}
 	 */
-	async #postJob(id, buffer, minimumScale) {
-		return this.#send(id, { type: "CreateSpritesheet", payload: { buffer, minimumScale } }, [buffer.buffer ?? buffer]);
+	async #postJob(id, buffer, minimumScale, cacheOnly = false) {
+		return this.#send(id, { type: "CreateSpritesheet", payload: { buffer, minimumScale, cacheOnly } }, [buffer.buffer ?? buffer]);
 	}
 	/**
 	 * @param {string} url
@@ -196,11 +196,12 @@ export class SpritesheetGenerator {
 		return this.spritesheetFromBuffer({ buffer, id: url, minimumScale });
 	}
 	/**
-	 * @param {{ buffer: ArrayBuffer; id: string, minimumScale: number }}
+	 * @param {{ buffer: ArrayBuffer; id: string, minimumScale: number, cacheOnly?: boolean }}
+	 *   cacheOnly: only use a spritesheet that is already in the browser cache; throws "Not prepared" otherwise
 	 * @returns {Promise<PIXI.Spritesheet>}
 	 */
-	async spritesheetFromBuffer({ buffer, id, minimumScale }) {
-		const result = await this.#postJob(id, buffer, minimumScale);
+	async spritesheetFromBuffer({ buffer, id, minimumScale, cacheOnly = false }) {
+		const result = await this.#postJob(id, buffer, minimumScale, cacheOnly);
 		if (result.type === "Cancel") {
 			throw result.payload.message;
 		}

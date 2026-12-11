@@ -556,7 +556,10 @@ export class SequencerSpriteManager extends PIXI.Container {
 		if (this.#activateAsset(nextAsset, { syncTime: !seekBeforeSwap })) {
 			this.#activeAssetPath = filePath;
 		}
-		if (this.#sharedSpriteConfig.isPersisted && !this.#sharedSpriteConfig.tiling) {
+		// Looping effects are converted on first use. Other effects end before a conversion would finish, so they
+		// only use a spritesheet that background preparation already made (or one still in memory).
+		if (!this.#sharedSpriteConfig.tiling && nextAsset instanceof VideoAsset) {
+			const cacheOnly = !this.#sharedSpriteConfig.isPersisted;
 			requestAnimationFrame(async () => {
 				if (this.destroyed) {
 					return;
@@ -564,6 +567,7 @@ export class SequencerSpriteManager extends PIXI.Container {
 				const minimumScale = this.#calculateMinimumSpritesheetScale();
 				const spritesheet = await SequencerFileCache.requestCompiledSpritesheet(filePath, {
 					minimumScale: minimumScale,
+					cacheOnly,
 				});
 				if (!spritesheet) {
 					return;

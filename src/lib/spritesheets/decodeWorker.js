@@ -27,7 +27,13 @@ onmessage = async function (e) {
 		const file = e.data.payload.file ?? id;
 		let result;
 		try {
-			result = await decodeWebm(e.data.payload.buffer, e.data.payload.minimumScale, file, !!e.data.payload.prepareOnly);
+			result = await decodeWebm(
+				e.data.payload.buffer,
+				e.data.payload.minimumScale,
+				file,
+				!!e.data.payload.prepareOnly,
+				!!e.data.payload.cacheOnly
+			);
 		} catch (error) {
 			// always answer, the generator only frees this worker after a response
 			result = errorResponse(error instanceof Error ? error.message : String(error));
@@ -57,9 +63,10 @@ function errorResponse(message) {
  * @param {number} minimumScale
  * @param {string} id
  * @param {boolean} [prepareOnly]   Only fill the cache (background preparation): no GPU transcoding, no texture data back
+ * @param {boolean} [cacheOnly]     Only answer from the cache (one-shot effects): never decode or encode the video
  * @returns {Promise<SpritesheetDataFromWorker>}
  */
-async function decodeWebm(buffer, minimumScale, id, prepareOnly = false) {
+async function decodeWebm(buffer, minimumScale, id, prepareOnly = false, cacheOnly = false) {
 	/** @type {import("./TextureCompressor").CompressedTextureData | undefined} */
 	let compressedSheet;
 	const data = new Uint8Array(buffer);
@@ -74,6 +81,9 @@ async function decodeWebm(buffer, minimumScale, id, prepareOnly = false) {
 
 	if (prepareOnly && !compressor.canTranscode()) {
 		return errorResponse("This browser can't use compressed textures");
+	}
+	if (cacheOnly && !(ktx2Buffer && spritesheetData)) {
+		return errorResponse("Not prepared");
 	}
 	if (ktx2Buffer && spritesheetData && prepareOnly) {
 		return { type: "Prepared", payload: { cached: true, scale: spritesheetData.scale } };

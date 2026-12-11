@@ -145,6 +145,11 @@ const SpritesheetPreparer = {
 			done: this._done.size,
 			failed: [...this._failed],
 			blockedBy: this._blockedBy(),
+			// Unused spritesheets kept in RAM for the next effect with the same file
+			warm: {
+				files: SequencerFileCache._warmSpritesheets.size,
+				megabytes: Math.round(SequencerFileCache._warmSpritesheetBytes / 104857.6) / 10,
+			},
 		};
 	},
 

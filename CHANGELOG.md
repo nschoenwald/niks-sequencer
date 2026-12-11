@@ -1,5 +1,9 @@
 ## Changelog
 
+# Version 4.3.2.n6
+- *Spritesheets* - One-shot effects (casts, projectiles, explosions) now play from a spritesheet too when background preparation has already made one, instead of decoding their video. They start as a video and switch after a fraction of a second. Nik's Animation Dedupe 14.7.0 tells Sequencer which one-shot animations the player characters use
+- *Spritesheets* - Spritesheets no effect uses any more free their graphics memory at once but stay in RAM for a while (up to 256 MB), so casting the same spell again needs no decoding or conversion at all
+
 # Version 4.3.2.n5
 - *Effects* - Clients with **Enable Effects** turned off or Photosensitive Mode on no longer download the videos of the effects they don't show. They only read the start of each file to learn its length, so effects keep their timing while saving bandwidth and memory. Preloading also skips videos on these clients
 

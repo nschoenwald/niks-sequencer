@@ -202,7 +202,7 @@
       },
       "SpritesheetConversion": {
         "Title": "Convert Looping Effects to Spritesheets",
-        "Label": "Looping video effects are turned into GPU spritesheets, which saves CPU work but keeps every frame in graphics memory (often 10 to 40 times more than the video, up to 64 MB per animation). Turn this off on computers with little graphics memory to keep them as videos. Also stops background preparation. Applies to effects that start after the change."
+        "Label": "Looping video effects are turned into GPU spritesheets, which saves CPU work but keeps every frame in graphics memory (often 10 to 40 times more than the video, up to 64 MB per animation). Turn this off on computers with little graphics memory to keep them as videos. Applies to effects that start after the change."
       },
       "SpritesheetPreparation": {
         "Title": "Prepare Animations in the Background",

@@ -24,6 +24,14 @@ import SequencerFileCache from "./sequencer-file-cache.js";
  * where the browser can't make spritesheets (no https, no VideoDecoder).
  */
 
+/**
+ * Background preparation is switched off for now (4.3.2.n7), its code is kept. While this is false nothing is prepared
+ * or recorded, the "sequencer.collectSpritesheetFiles" hook isn't called and the setting is hidden (each player's choice
+ * stays stored). Set it to true to bring everything back. Nik's Animation Dedupe has its own switch for the files it adds.
+ * Converting looping effects when they play (conversionEnabled) doesn't depend on it.
+ */
+const PREPARATION_ENABLED = false;
+
 const SETTING_CONVERSION = "spritesheet-conversion";
 const SETTING_MODE = "spritesheet-preparation";
 const SETTING_HISTORY = "spritesheet-preparation-history";
@@ -86,7 +94,7 @@ const SpritesheetPreparer = {
 			name: "SEQUENCER.Setting.SpritesheetPreparation.Title",
 			hint: "SEQUENCER.Setting.SpritesheetPreparation.Label",
 			scope: "client",
-			config: true,
+			config: PREPARATION_ENABLED,
 			type: String,
 			choices: {
 				[MODES.OFF]: "SEQUENCER.Setting.SpritesheetPreparation.Off",
@@ -110,6 +118,7 @@ const SpritesheetPreparer = {
 
 	/** Called once on ready. */
 	setup() {
+		if (!PREPARATION_ENABLED) return;
 		Hooks.on("canvasReady", () => {
 			this._canvasReadyAt = Date.now();
 			this._queueBuilt = false;
@@ -185,6 +194,7 @@ const SpritesheetPreparer = {
 	 * @param {string} file
 	 */
 	noteUsed(file) {
+		if (!PREPARATION_ENABLED) return;
 		if (!file || !game.users?.activeGM?.isSelf) return;
 		this._pendingHistory.set(file, Date.now());
 		if (this._historyTimer) return;
@@ -212,6 +222,7 @@ const SpritesheetPreparer = {
 	/* -------------------------------------------- */
 
 	_mode() {
+		if (!PREPARATION_ENABLED) return MODES.OFF;
 		try {
 			return game.settings.get(CONSTANTS.MODULE_NAME, SETTING_MODE);
 		} catch {

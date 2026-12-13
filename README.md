@@ -8,6 +8,8 @@ A maintained fork of [Sequencer](https://github.com/fantasycalendar/FoundryVTT-S
 
 ## Installation
 
+Needs Foundry 14.371 or later.
+
 Uninstall Sequencer first (your effects and settings stay in the world), then paste this manifest link into Foundry's **Install Module** dialog:
 
 ```
@@ -25,10 +27,10 @@ Compared to Sequencer 4.3.2:
 - **Effects:** `bindVisibility` follows hidden templates and regions.
 - **Animations:** token updates sent close together are applied in order, so none get lost.
 - **Spritesheets:** a video decoder failure ends the conversion instead of hanging.
-- **Spritesheets per player:** setting **Convert Looping Effects to Spritesheets** (on by default). Spritesheets save CPU work but keep every frame in graphics memory (often 10 to 40 times more than the video, up to 64 MB per animation). Players with little graphics memory can turn it off to keep looping effects as videos; background preparation then stops too. Clients with **Enable Effects** off or Photosensitive Mode never convert.
+- **Spritesheets per player:** setting **Convert Looping Effects to Spritesheets** (on by default). Spritesheets save CPU work but keep every frame in graphics memory (often 10 to 40 times more than the video, up to 64 MB per animation). Players with little graphics memory can turn it off to keep looping effects as videos. Clients with **Enable Effects** off or Photosensitive Mode never convert.
 - **Effects off really saves work:** with **Enable Effects** off or Photosensitive Mode on, effects still run invisibly (sequences and other modules keep their timing), but their videos stay paused instead of being decoded, and only the start of each video file is downloaded, to read its length. Effects with their own sound keep playing.
-- **Prepared animations:** looping video effects are turned into GPU spritesheets ahead of time, in quiet moments, instead of when they are first cast. Setting **Prepare Animations in the Background** (per player): *Outside combat* (default), *Always* or *Off*. It prepares the looping effects this world has played before, plus files other modules add (Nik's Animation Dedupe adds the looping and one-shot animations of the player characters' spells and attacks). It uses one CPU core, waits while effects play, and stops at once when a combat starts. Needs https. For modules: add files with the `sequencer.collectSpritesheetFiles` hook (`collector.add(fileOrDatabasePath, priority)`, `collector.wait(promise)`); status with `Sequencer.SpritesheetPreparer.status()`.
-- **One-shot effects as spritesheets:** effects that aren't persistent use a spritesheet too, but only one that background preparation already made (or one still in memory): converting during the effect would take longer than the effect lasts. They start as a video and switch after a fraction of a second, so the computer stops decoding the video. Only with **Convert Looping Effects to Spritesheets** on.
+- **Prepared animations:** turning animations into GPU spritesheets ahead of time, in the background, is switched off for now. Looping effects are converted when they first play, and the result is kept in the browser.
+- **One-shot effects as spritesheets:** effects that aren't persistent use a spritesheet too, but only one this browser already has (made earlier, or still in memory): converting during the effect would take longer than the effect lasts. They start as a video and switch after a fraction of a second, so the computer stops decoding the video. Only with **Convert Looping Effects to Spritesheets** on.
 - **Recently used spritesheets in RAM:** when no effect uses a spritesheet any more, its graphics memory is freed at once, but up to 256 MB of them stay in RAM, so the next effect with the same animation (the same spell next round) starts without any decoding or conversion.
 - **Rendering optimizations** (can be turned off with the **Enable Rendering Optimizations** setting): mask caching, skipping effects with filters or masks while off-screen, no video uploads for hidden or off-screen video effects.
 - **Less work per frame:** sounds placed on the canvas, attached `.stretchTo()` effects, effect animations, hooks for attached objects, video visibility checks, `.motion()` and reading saved persistent effects.

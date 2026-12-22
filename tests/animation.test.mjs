@@ -117,19 +117,36 @@ test("a motion that scaled, faded, tinted or raised a token leaves it as it was"
 	assert.deepEqual([mesh.scale.x, mesh.alpha, mesh.tint, mesh.sort], [1, 1, 0xffffff, 0]);
 });
 
-/** A tile whose updates are applied like Foundry does: all data is set to the stored values, then the hook is called. */
+/** Like Foundry's shape data: a copy of the document's values, made when its data is prepared */
+const prepareShape = (tile) => {
+	const values = { x: tile.x, y: tile.y, rotation: tile.rotation };
+	tile.shape = { ...values, updateSource(changes) { Object.assign(this, changes); } };
+};
+
+/**
+ * A tile whose updates are applied like Foundry does: all data is set to the stored values, then the hook is called.
+ * `drawn` is what's visible. Foundry draws the position and rotation from the shape, not from the document.
+ */
 function addTile(id, data) {
 	const tile = Object.assign(new TileDocument(), {
 		uuid: `Scene.s1.Tile.${id}`, documentName: "Tile", _source: { ...data }, ...data, updates: 0,
-		object: { renderFlags: { set() {} } },
+		drawn: {},
+		object: { renderFlags: { set(flags) {
+			if (flags.refreshPosition) Object.assign(tile.drawn, { x: tile.shape.x, y: tile.shape.y });
+			if (flags.refreshRotation) tile.drawn.rotation = tile.shape.rotation;
+			if (flags.refreshMesh) tile.drawn.alpha = tile.alpha;
+		} } },
 		async update(changes) {
 			await wait(5);
 			tile.updates++;
 			Object.assign(tile._source, changes);
 			Object.assign(tile, tile._source);
+			prepareShape(tile);
+			tile.object.renderFlags.set({ refreshPosition: "x" in changes || "y" in changes, refreshRotation: "rotation" in changes });
 			Hooks.callAll("updateTile", tile, changes);
 		},
 	});
+	prepareShape(tile);
 	documents.set(tile.uuid, tile);
 	return tile;
 }
@@ -146,16 +163,19 @@ tileAnimation.registerTileAnimationHooks();
 beforeEach(() => { emitted.length = 0; });
 
 test("a tile moves smoothly with a single update", async () => {
-	const tile = addTile("t1", { x: 0, y: 0 });
+	const tile = addTile("t1", { x: 0, y: 0, rotation: 0 });
 	const done = AnimationSection.prototype._animateTile.call(
 		{ _originObject: tile, _updateObject: AnimationSection.prototype._updateObject },
-		{ x: { from: 0, to: 100 } }, { duration: 200, ease: "linear" }
+		{ x: { from: 0, to: 100 }, rotation: { from: 0, to: 90 } }, { duration: 200, ease: "linear" }
 	);
 	await run(100);
 	assert.ok(tile.x > 20 && tile.x < 80, `half way: ${tile.x}`);
+	assert.equal(tile.drawn.x, tile.x);
+	assert.ok(tile.drawn.rotation > 18 && tile.drawn.rotation < 72, `half way: ${tile.drawn.rotation}`);
 	assert.equal(tile._source.x, 100);
 	await done;
 	assert.equal(tile.x, 100);
+	assert.deepEqual(tile.drawn, { x: 100, y: 0, rotation: 90 });
 	assert.equal(tile.updates, 1);
 	assert.equal(emitted.length, 1);
 });
@@ -169,12 +189,14 @@ test("moving a tile by hand stops its animation", async () => {
 	await run(250);
 	assert.equal(tile.x, 40);
 	assert.equal(tile.rotation, 270);
+	assert.equal(tile.drawn.x, 40);
+	assert.equal(tile.drawn.rotation, 270);
 });
 
 test("a fade-in to the current opacity is still shown", async () => {
 	const tile = addTile("t3", { alpha: 1 });
 	tileAnimation.animateTile(tile.uuid, { alpha: { from: 0, to: 1 } }, { duration: 100 });
-	assert.ok(tile.alpha < 0.2);
+	assert.ok(tile.drawn.alpha < 0.2);
 	await run(130);
 	assert.equal(tile.alpha, 1);
 });

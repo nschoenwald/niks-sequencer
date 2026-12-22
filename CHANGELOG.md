@@ -1,5 +1,8 @@
 ## Changelog
 
+# Version 4.3.2.n9
+- *Animations* - Fixed tiles jumping straight to the end when an animation moves or turns them. Since 4.3.2.n8 only fading was smooth
+
 # Version 4.3.2.n8
 - *Sounds* - Persistent sounds are no longer deleted when you switch to another scene. They stop there and play again when you come back
 - *Sounds* - Fixed fades: sounds fade in to their own volume instead of full volume, persistent sounds with a fade-in no longer go silent after the first loop, and persistent sounds fade out when they are ended instead of during their first loop

@@ -14,6 +14,9 @@ const REFRESH_FLAGS = {
 	"video.volume": "refreshVideo",
 };
 
+/** Foundry draws these from the tile's shape, which only gets the document's values when its data is prepared */
+const SHAPE_PROPERTIES = new Set(["x", "y", "rotation"]);
+
 /** @type {Map<string, Map<string, object>>} Running animations by tile UUID and property */
 const running = new Map();
 
@@ -73,6 +76,7 @@ function step(uuid, now) {
 	const animations = running.get(uuid);
 	const doc = fromUuidSync(uuid);
 	const flags = {};
+	const shape = {};
 	if (doc) {
 		for (const [property, animation] of animations) {
 			const progress = Math.min(Math.max(now - animation.start, 0) / animation.duration, 1);
@@ -82,8 +86,10 @@ function step(uuid, now) {
 				animations.delete(property);
 			}
 			foundry.utils.setProperty(doc, property, value);
+			if (SHAPE_PROPERTIES.has(property)) shape[property] = value;
 			flags[REFRESH_FLAGS[property]] = true;
 		}
+		if (!foundry.utils.isEmpty(shape)) doc.shape?.updateSource(shape);
 		const tile = doc.object;
 		if (tile && !tile.destroyed) tile.renderFlags?.set(flags);
 	}

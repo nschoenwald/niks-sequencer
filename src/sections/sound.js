@@ -704,19 +704,13 @@ class SoundSection extends Section {
 	async run() {
 		const playData = await this._sanitizeSoundData();
 
-		if (!playData.play && this.sequence.softFail) {
-			return new Promise((reject) => {
-				reject();
-			});
-		}
-
-		if (!playData?.play) {
-			this.sequence._customError(
+		if (!playData.play) {
+			if (this.sequence.softFail) return;
+			throw this.sequence._customError(
 				this,
 				"Play",
 				`File not found: ${playData.file}`,
 			);
-			return new Promise((reject) => reject());
 		}
 
 		if (Hooks.call("preCreateSequencerSound", playData) === false) return;
@@ -780,7 +774,7 @@ class SoundSection extends Section {
 	 */
 	async _sanitizeSoundData() {
 		if (this._deserializedData) {
-			return this._deserializedData;
+			return { ...this._getDeserializedData(), creationTimestamp: Date.now() };
 		}
 
 		if (!this._file) {

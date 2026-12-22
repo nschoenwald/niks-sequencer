@@ -3,9 +3,17 @@ import * as canvaslib from "../lib/canvas-lib.js";
 import { sequencerSocket, SOCKET_HANDLERS } from "../sockets.js";
 
 let lockedView = false;
+let lockTimers = [];
+
+function unlockView() {
+  lockTimers.forEach((timer) => clearTimeout(timer));
+  lockTimers = [];
+  lockedView = false;
+}
 
 export default class SequencerFoundryReplicator {
   static registerHooks() {
+    Hooks.on("canvasTearDown", unlockView);
     Hooks.on("canvasPan", () => {
       if (!lockedView) return;
       canvas.stage.pivot.set(lockedView.x, lockedView.y);
@@ -70,16 +78,15 @@ export default class SequencerFoundryReplicator {
       });
 
       if (data.lockView > 0) {
-        setTimeout(() => {
+        unlockView();
+        lockTimers.push(setTimeout(() => {
           lockedView = {
             x: position.x,
             y: position.y,
             scale: data.scale,
           };
-        }, data.duration);
-        setTimeout(() => {
-          lockedView = false;
-        }, data.lockView + data.duration);
+        }, data.duration));
+        lockTimers.push(setTimeout(unlockView, data.lockView + data.duration));
       }
     } else {
       data.duration = 0;

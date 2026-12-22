@@ -24,6 +24,7 @@ import SequencerPresets from "./modules/sequencer-presets.js";
 import registerLibwrappers from "./libwrapper.js";
 import { DatabaseViewerApp } from "./formapplications/database/database-viewer-app.js";
 import CONSTANTS from "./constants.js";
+import { registerTileAnimationHooks } from "./modules/sequencer-tile-animation.js";
 import { PlayerSettings } from "./formapplications/effects-ui/effect-player-store.js";
 import runMigrations from "./migrations.js";
 import SequencerFoundryReplicator from "./modules/sequencer-foundry-replicator.js";
@@ -74,15 +75,19 @@ Hooks.once("ready", async function() {
   }
 
   if (game.user.isGM) {
-    await runMigrations();
+    // Several GMs can be loading at the same time, and all of them would convert the same data and create a database
+    if (game.users.activeGM?.isSelf) await runMigrations();
     await migrateSettings();
     await PlayerSettings.migrateOldPresets();
-	  const database = await lib.createJournalDatabase();
+	  const database = game.users.activeGM?.isSelf
+		  ? await lib.createJournalDatabase()
+		  : game.journal.getName(CONSTANTS.DATABASE_NAME);
 	  flagManager._databaseId = database?.id ?? null;
   }
 
   SequencerFoundryReplicator.registerHooks();
   SequencerMotionManager.registerHooks();
+  registerTileAnimationHooks();
   InteractionManager.initialize();
   SpritesheetPreparer.setup();
 });

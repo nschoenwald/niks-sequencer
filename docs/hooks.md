@@ -36,9 +36,9 @@ This hook fires when a `new Sequence()` is being `.play()`ed.
 
 ### Ended Sequencer Sequence
 
-`Hooks.on("endedSequencerSequence", () => {})`
+`Hooks.on("endedSequencerSequence", (sequence) => {})`
 
-This hook fires when a `new Sequence()` has finished running.
+This hook fires when a `new Sequence()` has finished running, also when it was cancelled or one of its sections failed. `sequence` is the sequence that ended.
 
 ### Pre Create Sequencer Effect
 

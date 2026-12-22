@@ -3,6 +3,7 @@ import * as canvaslib from "../lib/canvas-lib.js";
 import Section from "./section.js";
 import traits from "./traits/_traits.js";
 import { sequencerSocket, SOCKET_HANDLERS } from "../sockets.js";
+import { updateTileAnimations } from "../modules/sequencer-tile-animation.js";
 
 class AnimationSection extends Section {
 	static niceName = "Animation";
@@ -304,11 +305,11 @@ class AnimationSection extends Section {
 		let targetDimensions = canvaslib.get_object_dimensions(target);
 
 		let originBottom = Math.max(
-			originDimensions.width - canvas.grid.size,
+			originDimensions.height - canvas.grid.size,
 			canvas.grid.size
 		);
 		let originRight = Math.max(
-			originDimensions.height - canvas.grid.size,
+			originDimensions.width - canvas.grid.size,
 			canvas.grid.size
 		);
 
@@ -320,7 +321,7 @@ class AnimationSection extends Section {
 		if (dx > 0 && Math.abs(dx) > originRight) {
 			dx -= originDimensions.width;
 		} else if (dx < 0 && Math.abs(dx) > targetDimensions.width) {
-			dx += targetDimensions.height;
+			dx += targetDimensions.width;
 		} else {
 			dx = 0;
 		}
@@ -339,7 +340,7 @@ class AnimationSection extends Section {
 			elevation: targetLoc?.elevation,
 		};
 
-		if (!pos.elevation) {
+		if (!lib.is_real_number(pos.elevation)) {
 			delete pos["elevation"];
 		}
 
@@ -347,15 +348,32 @@ class AnimationSection extends Section {
 	}
 
 	/**
+	 * @private
+	 *
+	 * Grid snapping only returns x and y, so this keeps the elevation.
+	 */
+	_snapToVertex({ x, y, elevation }) {
+		const point = canvas.grid.getSnappedPoint({ x, y }, {
+			mode: CONST.GRID_SNAPPING_MODES.VERTEX,
+			resolution: 1,
+		});
+		return elevation === undefined ? point : { ...point, elevation };
+	}
+
+	/**
+	 * @private
+	 *
+	 * When something that should end together with the animation has to start.
+	 */
+	_startOfEnding(overallDuration, { duration, delay = 0 }) {
+		return Math.max(Math.max(overallDuration - duration, 0) + delay, 0);
+	}
+
+	/**
 	 * This needs a rewrite, jeesus.
 	 */
 	async _runAnimate() {
-		let animData = {
-			attributes: [],
-			maxFPS: 1000 / game.settings.get("core", "maxFPS"),
-			lastTimespan: performance.now(),
-			totalDt: 0,
-		};
+		const frameDuration = 1000 / game.settings.get("core", "maxFPS");
 
 		if (typeof this._moveTowards?.target === "string" && this.sequence.nameOffsetMap[this._moveTowards?.target]) {
 			this._moveTowards.target = this.sequence.nameOffsetMap[this._moveTowards?.target].target ?? this.sequence.nameOffsetMap[this._moveTowards?.target].source;
@@ -416,23 +434,21 @@ class AnimationSection extends Section {
 					);
 				}, this._rotateTowards.delay ?? 0));
 			} else {
-				animData.attributes.push({
-					name: "rotationTowards",
-					offset: offset,
-					origin: this._originObject,
-					originLocation: targetLoc,
-					target:
-						this._rotateTowards.target?.object ?? this._rotateTowards.target,
-					towardsCenter: this._rotateTowards.towardsCenter,
-					from: false,
-					to: false,
-					progress: 0,
-					done: false,
-					duration: this._rotateTowards.duration,
-					durationDone: 0,
-					delay: this._rotateTowards.delay,
-					ease: this._rotateTowards.ease,
-				});
+				scheduledUpdates.push(this._scheduleUpdate(async () => {
+					let target = this._rotateTowards.target?.object ?? this._rotateTowards.target;
+					if (this._rotateTowards.towardsCenter) target = target?.center ?? target;
+					const ray = new foundry.canvas.geometry.Ray(targetLoc, target);
+					let from = this._originObject.rotation;
+					let to = (ray.angle * 180) / Math.PI - 90 + offset;
+					if (Math.abs(from - to) > 180) {
+						if (to < 0) {
+							to += 360;
+						} else if (from > to) {
+							from -= 360;
+						}
+					}
+					await this._animateTile({ rotation: { from, to } }, this._rotateTowards);
+				}, this._rotateTowards.delay ?? 0));
 			}
 
 			let rotateDuration =
@@ -453,17 +469,9 @@ class AnimationSection extends Section {
 					});
 				}, this._fadeIn.delay ?? 0));
 			} else {
-				animData.attributes.push({
-					name: "alpha",
-					from: 0.0,
-					to: to,
-					progress: 0,
-					done: false,
-					duration: this._fadeIn.duration,
-					durationDone: 0,
-					delay: this._fadeIn.delay,
-					ease: this._fadeIn.ease,
-				});
+				scheduledUpdates.push(this._scheduleUpdate(() => this._animateTile(
+					{ alpha: { from: 0, to: to } }, this._fadeIn
+				), this._fadeIn.delay ?? 0));
 			}
 
 			let fadeDuration = this._fadeIn.duration + this._fadeIn.delay;
@@ -475,17 +483,9 @@ class AnimationSection extends Section {
 		if (this._fadeInAudio && this._originObject?.video?.volume !== undefined) {
 			let to = lib.is_real_number(this._volume) ? this._volume : 1.0;
 
-			animData.attributes.push({
-				name: "video.volume",
-				from: 0.0,
-				to: to,
-				progress: 0,
-				done: false,
-				duration: this._fadeInAudio.duration,
-				durationDone: 0,
-				delay: this._fadeInAudio.delay,
-				ease: this._fadeInAudio.ease,
-			});
+			scheduledUpdates.push(this._scheduleUpdate(() => this._animateTile(
+				{ "video.volume": { from: 0, to: to } }, this._fadeInAudio
+			), this._fadeInAudio.delay ?? 0));
 
 			let fadeDuration = this._fadeInAudio.duration + this._fadeInAudio.delay;
 
@@ -519,17 +519,9 @@ class AnimationSection extends Section {
 					});
 				}, this._rotateIn.delay ?? 0));
 			} else {
-				animData.attributes.push({
-					name: "rotation",
-					from: from,
-					to: to,
-					progress: 0,
-					done: false,
-					duration: this._rotateIn.duration,
-					durationDone: 0,
-					delay: this._rotateIn.delay,
-					ease: this._rotateIn.ease,
-				});
+				scheduledUpdates.push(this._scheduleUpdate(() => this._animateTile(
+					{ rotation: { from: from, to: to } }, this._rotateIn
+				), this._rotateIn.delay ?? 0));
 			}
 
 			let rotateDuration = this._rotateIn.duration + this._rotateIn.delay;
@@ -564,10 +556,7 @@ class AnimationSection extends Section {
 			}
 
 			if (this._snapToGrid) {
-				targetLocation = canvas.grid.getSnappedPoint(targetLocation, {
-					mode: CONST.GRID_SNAPPING_MODES.VERTEX,
-					resolution: 1
-				})
+				targetLocation = this._snapToVertex(targetLocation);
 			}
 
 			let originalDx = targetLocation.x - originLocation.x;
@@ -578,7 +567,7 @@ class AnimationSection extends Section {
 
 			let duration = this._duration
 				? this._duration
-				: (originalDistance / this._moveSpeed) * animData.maxFPS;
+				: (originalDistance / this._moveSpeed) * frameDuration;
 
 			let moveDuration = duration + this._moveTowards.delay;
 
@@ -594,24 +583,16 @@ class AnimationSection extends Section {
 				}, this._moveTowards.delay ?? 0));
 			} else {
 				if (!(duration === 0 || originalDistance === 0)) {
-					animData.attributes.push({
-						name: "position",
-						origin: originLocation,
-						target: targetLocation,
-						originalDistance: originalDistance,
-						currentDistance: 0,
-						progress: 0,
-						speed: 0,
-						duration: duration,
-						done: false,
-						ease: this._moveTowards.ease,
-						delay: this._moveTowards.delay,
-					});
+					scheduledUpdates.push(this._scheduleUpdate(() => this._animateTile({
+						x: { from: originLocation.x, to: targetLocation.x },
+						y: { from: originLocation.y, to: targetLocation.y },
+					}, { duration, ease: this._moveTowards.ease }), this._moveTowards.delay ?? 0));
 				}
 			}
 		}
 
 		if (this._fadeOut) {
+			const fadeOutStart = this._startOfEnding(overallDuration, this._fadeOut);
 			let from = lib.is_real_number(this._opacity)
 				? this._opacity
 				: this._originObject.alpha ?? 1.0;
@@ -621,46 +602,30 @@ class AnimationSection extends Section {
 					await this._updateObject(this._originObject, { alpha: 0 }, true, {
 						duration: this._fadeOut.duration
 					});
-				}, this._fadeOut.delay ?? 0));
+				}, fadeOutStart));
 			} else {
-				animData.attributes.push({
-					name: "alpha",
-					from: from,
-					to: 0.0,
-					progress: 0,
-					done: false,
-					duration: this._fadeOut.duration,
-					durationDone: 0,
-					delay: overallDuration - this._fadeOut.duration,
-					ease: this._fadeOut.ease,
-				});
+				scheduledUpdates.push(this._scheduleUpdate(() => this._animateTile(
+					{ alpha: { from: from, to: 0 } }, this._fadeOut
+				), fadeOutStart));
 			}
 
-			let fadeOutDuration = this._fadeOut.duration + this._fadeOut.delay;
+			let fadeOutDuration = fadeOutStart + this._fadeOut.duration;
 
 			overallDuration =
 				overallDuration > fadeOutDuration ? overallDuration : fadeOutDuration;
 		}
 
 		if (this._fadeOutAudio && this._originObject?.video?.volume !== undefined) {
+			const fadeOutAudioStart = this._startOfEnding(overallDuration, this._fadeOutAudio);
 			let from = lib.is_real_number(this._volume)
 				? this._volume
 				: this._originObject.video.volume;
 
-			animData.attributes.push({
-				name: "video.volume",
-				from: from,
-				to: 0.0,
-				progress: 0,
-				done: false,
-				duration: this._fadeOutAudio.duration,
-				durationDone: 0,
-				delay: overallDuration - this._fadeOutAudio.duration,
-				ease: this._fadeOutAudio.ease,
-			});
+			scheduledUpdates.push(this._scheduleUpdate(() => this._animateTile(
+				{ "video.volume": { from: from, to: 0 } }, this._fadeOutAudio
+			), fadeOutAudioStart));
 
-			let fadeOutAudioDuration =
-				this._fadeOutAudio.duration + this._fadeOutAudio.delay;
+			let fadeOutAudioDuration = fadeOutAudioStart + this._fadeOutAudio.duration;
 
 			overallDuration =
 				overallDuration > fadeOutAudioDuration
@@ -669,6 +634,7 @@ class AnimationSection extends Section {
 		}
 
 		if (this._rotateOut) {
+			const rotateOutStart = this._startOfEnding(overallDuration, this._rotateOut);
 			let from = this._rotateOut.value;
 			let to = this._angle ? this._angle : this._originObject.rotation;
 
@@ -694,22 +660,14 @@ class AnimationSection extends Section {
 					await this._updateObject(this._originObject, { rotation: to }, true, {
 						duration: this._rotateOut.duration
 					});
-				}, this._rotateOut.delay ?? 0));
+				}, rotateOutStart));
 			} else {
-				animData.attributes.push({
-					name: "rotation",
-					from: from,
-					to: to,
-					progress: 0,
-					done: false,
-					duration: this._rotateOut.duration,
-					durationDone: 0,
-					delay: overallDuration - this._rotateOut.duration,
-					ease: this._rotateOut.ease,
-				});
+				scheduledUpdates.push(this._scheduleUpdate(() => this._animateTile(
+					{ rotation: { from: from, to: to } }, this._rotateOut
+				), rotateOutStart));
 			}
 
-			let rotateOutDuration = this._rotateOut.duration + this._rotateOut.delay;
+			let rotateOutDuration = rotateOutStart + this._rotateOut.duration;
 
 			overallDuration =
 				overallDuration > rotateOutDuration
@@ -744,10 +702,7 @@ class AnimationSection extends Section {
 				if (this._snapToGrid) {
 					targetLocation.x -= dimensions.width / 2;
 					targetLocation.y -= dimensions.height / 2;
-					targetLocation = canvas.grid.getSnappedPoint(targetLocation, {
-						mode: CONST.GRID_SNAPPING_MODES.VERTEX,
-						resolution: 1
-					})
+					targetLocation = this._snapToVertex(targetLocation);
 				}
 				await this._updateObject(this._originObject, targetLocation, false);
 			}, this._teleportTo.delay));
@@ -796,13 +751,10 @@ class AnimationSection extends Section {
 			await lib.wait(1);
 		}
 
-		const animationLoop = new Promise((resolve, reject) => {
-			this._animate(animData, resolve, undefined, reject);
-		});
 		const waitTime = this._currentWaitTime;
 		const pendingWork = [lib.wait(Math.max(0, overallDuration + waitTime))];
 		// A negative wait asks for the next section to start before this one ends.
-		if (waitTime >= 0) pendingWork.push(animationLoop, ...scheduledUpdates);
+		if (waitTime >= 0) pendingWork.push(...scheduledUpdates);
 		const results = await Promise.allSettled(pendingWork);
 		for (const result of results) {
 			if (result.status === "rejected") console.error(result.reason);
@@ -824,116 +776,20 @@ class AnimationSection extends Section {
 
 	/**
 	 * @private
+	 *
+	 * Animates the tile on every client, and stores where it ends up.
 	 */
-	async _animate(animData, resolve, timespan, reject) {
-		// If it's not the first tick
-		if (timespan) {
-			let animatedAttributes = {};
-
-			let dt = timespan - animData.lastTimespan;
-
-			// Limit to set FPS
-			if (dt >= animData.maxFPS) {
-				animData.totalDt += dt;
-
-				for (let attribute of animData.attributes) {
-					if (attribute.done) continue;
-
-					if (animData.totalDt < attribute.delay) continue;
-
-					if (attribute.name === "position") {
-						attribute.speed =
-							attribute.originalDistance / (attribute.duration / dt);
-
-						attribute.currentDistance += attribute.speed;
-
-						attribute.progress =
-							attribute.currentDistance / attribute.originalDistance;
-
-						let x = lib.interpolate(
-							attribute.origin.x,
-							attribute.target.x,
-							attribute.progress,
-							attribute.ease
-						);
-						let y = lib.interpolate(
-							attribute.origin.y,
-							attribute.target.y,
-							attribute.progress,
-							attribute.ease
-						);
-
-						if (attribute.currentDistance >= attribute.originalDistance) {
-							x = attribute.target.x;
-							y = attribute.target.y;
-							attribute.done = true;
-						}
-
-						animatedAttributes["x"] = x;
-						animatedAttributes["y"] = y;
-					} else {
-						if (
-							attribute.name === "rotationTowards" &&
-							!attribute.from &&
-							!attribute.to
-						) {
-							let target = attribute.target;
-							if (this._rotateTowards.towardsCenter)
-								target = target?.center ?? target;
-							let ray = new foundry.canvas.geometry.Ray(attribute.originLocation, target);
-							let angle = (ray.angle * 180) / Math.PI - 90;
-							angle += attribute.offset;
-							attribute.from = attribute.origin.rotation;
-							attribute.to = angle;
-							if (Math.abs(attribute.from - attribute.to) > 180) {
-								if (attribute.to < 0) {
-									attribute.to += 360;
-								} else if (attribute.from > attribute.to) {
-									attribute.from -= 360;
-								}
-							}
-							attribute.name = "rotation";
-						}
-
-						attribute.durationDone += dt;
-
-						attribute.progress = attribute.durationDone / attribute.duration;
-
-						let val = lib.interpolate(
-							attribute.from,
-							attribute.to,
-							attribute.progress,
-							attribute.ease
-						);
-
-						if (attribute.progress >= 1.0) {
-							val = attribute.to;
-							attribute.done = true;
-						}
-
-						animatedAttributes[attribute.name] = val;
-					}
-				}
-
-			if (Object.keys(animatedAttributes).length > 0) {
-				await this._updateObject(this._originObject, animatedAttributes);
-			}
-
-			animData.attributes = animData.attributes.filter((a) => !a.done);
-
-			if (animData.attributes.length === 0) {
-				resolve();
-				return;
-			}
-
-			animData.lastTimespan = timespan;
-			}
-		}
-
-		let self = this;
-		requestAnimationFrame(function (timespan) {
-			self._animate(animData, resolve, timespan, reject).catch(reject);
-		});
+	async _animateTile(properties, { duration, ease }) {
+		sequencerSocket.executeForEveryone(
+			SOCKET_HANDLERS.ANIMATE_TILE,
+			this._originObject.uuid,
+			properties,
+			{ duration, ease }
+		);
+		const updates = Object.fromEntries(Object.entries(properties).map(([key, { to }]) => [key, to]));
+		// Whatever comes next finds the tile where it ended up
+		await Promise.all([this._updateObject(this._originObject, updates), lib.wait(duration)]);
+		updateTileAnimations();
 	}
 }
 

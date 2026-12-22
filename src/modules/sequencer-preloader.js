@@ -5,6 +5,8 @@ import * as lib from "../lib/lib.js";
 
 const PING_INTERVAL_MS = 5000;
 const PING_TIMEOUT_MS = 3000;
+/** Downloading everything at once would hold up everything else the server has to send */
+const MAX_PARALLEL_LOADS = 8;
 
 const SequencerPreloader = {
   _activeRequests: new Map(),
@@ -347,35 +349,38 @@ const SequencerPreloader = {
    *
    * @private
    */
-  _preloadLocal(inSrcs, showProgressBar) {
-    let startTime = performance.now();
-    let numFilesToLoad = inSrcs.length;
+  async _preloadLocal(inSrcs, showProgressBar) {
+    const startTime = performance.now();
+    const numFilesToLoad = inSrcs.length;
 
     lib.debug(`Preloading ${numFilesToLoad} files...`);
     if (showProgressBar) {
-	    LoadingBar.init(
-		    `Sequencer - Preloading ${numFilesToLoad} files`,
-		    numFilesToLoad
-	    );
+      LoadingBar.init(
+        `Sequencer - Preloading ${numFilesToLoad} files`,
+        numFilesToLoad
+      );
     }
 
-    return new Promise(async (resolve) => {
-      let numFilesFailedToLoad = 0;
-      const loadingPromises = inSrcs.map(async (src) => {
-        const blob = await SequencerFileCache.loadFile(src, true);
-        if (showProgressBar) LoadingBar.incrementProgress();
-        if (!blob) {
+    let numFilesFailedToLoad = 0;
+    const queue = [...inSrcs];
+    const loadNext = async () => {
+      while (queue.length) {
+        try {
+          if (!(await SequencerFileCache.loadFile(queue.shift(), true))) numFilesFailedToLoad++;
+        } catch (err) {
+          lib.debug_error("Could not preload a file", err);
           numFilesFailedToLoad++;
         }
-      })
-      await Promise.allSettled(loadingPromises)
-      const timeTaken = (performance.now() - startTime) / 1000;
-      let failedToLoad = ` (${numFilesFailedToLoad} failed to load)`;
-      lib.debug(
-        `Preloading ${numFilesToLoad} files took ${timeTaken}s` + failedToLoad
-      );
-      resolve(numFilesFailedToLoad);
-    });
+        if (showProgressBar) LoadingBar.incrementProgress();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL_LOADS, numFilesToLoad) }, loadNext));
+
+    const timeTaken = (performance.now() - startTime) / 1000;
+    lib.debug(
+      `Preloading ${numFilesToLoad} files took ${timeTaken}s (${numFilesFailedToLoad} failed to load)`
+    );
+    return numFilesFailedToLoad;
   },
 };
 

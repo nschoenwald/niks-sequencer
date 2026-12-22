@@ -313,6 +313,22 @@ export default class Section {
   }
 
   /**
+   * A copy of the data this section received from another client, for the current repetition. Every repetition is an
+   * effect or sound of its own, with an id all clients agree on.
+   *
+   * @protected
+   */
+  _getDeserializedData() {
+    const data = foundry.utils.deepClone(this._deserializedData);
+    if (data._id && this._currentRepetition > 0) {
+      data._id = lib.derive_id(data._id, `repetition-${this._currentRepetition}`);
+      if (data.repetition !== undefined) data.repetition = this._currentRepetition;
+      if (data.seed) data.seed = `${data.seed}-${this._currentRepetition}`;
+    }
+    return data;
+  }
+
+  /**
    * @protected
    */
   _validateLocation(inLocation) {
@@ -335,45 +351,58 @@ export default class Section {
       return;
     }
     this._basicDelay = lib.random_float_between(this._delayMin, this._delayMax);
-    return new Promise(async (resolve) => {
-      setTimeout(async () => {
-        this.sectionStatus = CONSTANTS.STATUS.RUNNING;
-        for (let i = 0; i < this._repetitions; i++) {
-          if (get(this.sectionStatus) === CONSTANTS.STATUS.ABORTED) {
-            resolve();
-            return;
-          }
-          this._currentRepetition = i;
-          this._repeatDelay =
-            i !== this._repetitions - 1
-              ? lib.random_float_between(
-                  this._repeatDelayMin,
-                  this._repeatDelayMax
-                )
-              : 0;
-          await this.preRun();
-          if (this._shouldAsync) {
-            await this.run();
-          } else {
-            this.run();
-          }
-          if (this._repetitions > 1 && i !== this._repetitions - 1) {
-            await this._delayBetweenRepetitions();
-          }
+    await lib.wait(this._basicDelay);
+    this.sectionStatus = CONSTANTS.STATUS.RUNNING;
+    try {
+      for (let i = 0; i < this._repetitions; i++) {
+        if (this._isAborted) return;
+        this._currentRepetition = i;
+        this._repeatDelay =
+          i !== this._repetitions - 1
+            ? lib.random_float_between(
+                this._repeatDelayMin,
+                this._repeatDelayMax
+              )
+            : 0;
+        await this.preRun();
+        if (this._shouldAsync) {
+          await this.run();
+        } else {
+          // Sections of other modules may not return a promise
+          Promise.resolve(this.run()).catch((error) => this._reportError(error));
         }
-        resolve();
-      }, this._basicDelay);
-    }).then(() => {
-      this.sectionStatus = CONSTANTS.STATUS.COMPLETE;
-    });
+        if (this._repetitions > 1 && i !== this._repetitions - 1) {
+          await this._delayBetweenRepetitions();
+        }
+      }
+    } catch (error) {
+      // One section that can't play doesn't stop the sequence
+      this._reportError(error);
+    }
+    this.sectionStatus = CONSTANTS.STATUS.COMPLETE;
+  }
+
+  /**
+   * The single place where errors of a running section end up. `_customError` has already shown its message to the user.
+   *
+   * @protected
+   */
+  _reportError(error) {
+    console.error(
+      `Sequencer | ${this.constructor.niceName} section of a sequence from ${this.sequence.moduleName} failed:`,
+      error
+    );
+  }
+
+  get _isAborted() {
+    return get(this._sectionStatus) === CONSTANTS.STATUS.ABORTED;
   }
 
   set sectionStatus(inStatus) {
     this._sectionStatus.update((currentStatus) => {
       if (
         currentStatus === CONSTANTS.STATUS.READY ||
-        (currentStatus === CONSTANTS.STATUS.RUNNING &&
-          inStatus !== CONSTANTS.STATUS.ABORTED)
+        currentStatus === CONSTANTS.STATUS.RUNNING
       ) {
         return inStatus;
       }
@@ -383,6 +412,10 @@ export default class Section {
 
   get sectionStatus() {
     return this._sectionStatus;
+  }
+
+  _resetSection() {
+    this._sectionStatus.set(CONSTANTS.STATUS.READY);
   }
 
   _abortSection() {

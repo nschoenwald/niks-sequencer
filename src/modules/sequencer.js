@@ -66,39 +66,59 @@ export default class Sequence {
 		lib.debug("Initializing sections");
 		const initializationPromises = this.sections.map((section) => section._initialize())
 		await Promise.allSettled(initializationPromises)
-		if (preload) {
-			const preloadFiles = this.sections.filter(section => !!section._file).map(section => section._file)
-			if(local) {
-				await Sequencer.Preloader.preload(preloadFiles)
-			}else {
-				await Sequencer.Preloader.preloadForClients(preloadFiles)
-			}
+		if (preload) await this._preloadFiles(local);
+
+		if (this.status !== CONSTANTS.STATUS.RUNNING) {
+			// Played before: start over instead of keeping the status of the last run
+			this._status.set(CONSTANTS.STATUS.READY);
+			for (const section of this.sections) section._resetSection();
 		}
 		SequenceManager.RunningSequences.add(this.id, this);
 		this.effectIndex = 0;
 		lib.debug("Playing sections");
 		this.status = CONSTANTS.STATUS.RUNNING;
 		const promises = [];
-		for (let section of this.sections) {
-			if (section instanceof EffectSection) this.effectIndex++;
-			if (section.shouldWaitUntilFinished) {
-				promises.push(await section._execute());
-			} else {
-				promises.push(section._execute());
+		try {
+			for (let section of this.sections) {
+				if (this.status === CONSTANTS.STATUS.ABORTED) break;
+				if (section instanceof EffectSection) this.effectIndex++;
+				const execution = section._execute();
+				if (section.shouldWaitUntilFinished) {
+					await execution;
+				} else {
+					promises.push(execution.catch((error) => section._reportError(error)));
+				}
+				if (!section._isLastSection && this.status !== CONSTANTS.STATUS.ABORTED) {
+					await lib.wait(3);
+				}
 			}
-			if (this.status === CONSTANTS.STATUS.ABORTED) {
-				continue;
-			}
-			if (!section._isLastSection) {
-				await new Promise((resolve) => setTimeout(resolve, 3));
-			}
-		}
-
-		return Promise.allSettled(promises).then(() => {
-			Hooks.callAll("endedSequencerSequence");
-			lib.debug("Finished playing sections");
+			await Promise.all(promises);
+		} catch (error) {
+			// Only functions given to the sequence get here (`.thenDo()`, `.macro()`, `.playIf()`). Whoever played the
+			// sequence handles the error; the sections that didn't start don't run.
+			this.status = CONSTANTS.STATUS.ABORTED;
+			throw error;
+		} finally {
 			this.status = CONSTANTS.STATUS.COMPLETE;
-		});
+			lib.debug("Finished playing sections");
+			Hooks.callAll("endedSequencerSequence", this);
+		}
+	}
+
+	/**
+	 * @private
+	 */
+	async _preloadFiles(local) {
+		const files = await Promise.all(
+			this.sections.map((section) => (section._file ? section._getPreloadFiles() : []))
+		);
+		const toPreload = lib.make_array_unique(files.flat());
+		if (!toPreload.length) return;
+		if (local) {
+			await Sequencer.Preloader.preload(toPreload);
+		} else {
+			await Sequencer.Preloader.preloadForClients(toPreload);
+		}
 	}
 
 	/**
@@ -190,8 +210,11 @@ export default class Sequence {
 								`macro - Macro '${macro[3]}' was not found in compendium '${macro[1]}.${macro[2]}'`
 							);
 						}
-						macro = new Macro(macroData);
-						macro.ownership.default = CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER;
+						// `macro` keeps naming the compendium entry, in case the sequence is played again
+						const compendiumMacro = new Macro(macroData);
+						compendiumMacro.ownership.default = CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER;
+						await compendiumMacro.execute(args);
+						return;
 					}
 
           await macro.execute(args);
@@ -414,6 +437,8 @@ export default class Sequence {
 			sections: [],
 		};
 		for (const section of this.sections) {
+			// Conditions can't be sent to other clients, so they are decided here
+			if (!(await section._shouldPlay())) continue;
 			const sectionData = await section._serialize();
 			if (!sectionData.type) {
 				throw new Error(

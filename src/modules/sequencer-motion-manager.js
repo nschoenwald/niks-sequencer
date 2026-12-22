@@ -401,7 +401,7 @@ class Motion {
 	}
 }
 
-class PlaceableMotionAggregator {
+export class PlaceableMotionAggregator {
 	constructor(uuid, placeable, target) {
 		this.uuid = uuid;
 		this.placeable = placeable;
@@ -452,6 +452,9 @@ class PlaceableMotionAggregator {
 			tintG: 1,
 			tintB: 1,
 		};
+
+		// What the last frame changed besides position and angle
+		this.wasScaled = this.wasFaded = this.wasTinted = this.wasSorted = false;
 
 		this.tick = this.tick.bind(this);
 		this.tornDown = false;
@@ -656,13 +659,18 @@ class PlaceableMotionAggregator {
 				this.restState.y + deltaY
 			);
 			target.angle = this.restState.angle + deltaAngle;
-			if (scaleMultiplierX !== 1 || scaleMultiplierY !== 1) {
+			// Unlike position and angle, these are only written while a motion changes them, plus once
+			// more to go back to rest when the last one that does has ended.
+			const scaled = scaleMultiplierX !== 1 || scaleMultiplierY !== 1;
+			if (scaled || this.wasScaled) {
 				target.scale.set(
 					this.restState.scaleX * scaleMultiplierX,
 					this.restState.scaleY * scaleMultiplierY
 				);
 			}
-			if (deltaAlpha !== 0 || alphaMultiplier !== 1) {
+			this.wasScaled = scaled;
+			const faded = deltaAlpha !== 0 || alphaMultiplier !== 1;
+			if (faded || this.wasFaded) {
 				// Fade deltas add onto the rest alpha; oscillation alpha
 				// multiplies the result. Additive deltas can leave [0, 1]
 				// when several tracks stack, so clamp the final write.
@@ -670,7 +678,9 @@ class PlaceableMotionAggregator {
 					(this.restState.alpha + deltaAlpha) * alphaMultiplier;
 				target.alpha = Math.max(0, Math.min(1, composedAlpha));
 			}
-			if (tintR !== 1 || tintG !== 1 || tintB !== 1) {
+			this.wasFaded = faded;
+			const tinted = tintR !== 1 || tintG !== 1 || tintB !== 1;
+			if (tinted || this.wasTinted) {
 				const restR = (this.restState.tint >> 16) & 0xff;
 				const restG = (this.restState.tint >> 8) & 0xff;
 				const restB = this.restState.tint & 0xff;
@@ -679,14 +689,17 @@ class PlaceableMotionAggregator {
 				const finalB = Math.max(0, Math.min(0xff, Math.round(restB * tintB)));
 				target.tint = (finalR << 16) | (finalG << 8) | finalB;
 			}
+			this.wasTinted = tinted;
 			// Foundry's `_refreshState` resets `mesh.sort` to the document
 			// sort; rewrite the override every frame so the mesh wins its
 			// same-elevation ordering while the motion runs. Set `sortDirty`
 			// so the primary group re-sorts on the changed value.
-			if (sortOverride !== null && target.sort !== sortOverride) {
-				target.sort = sortOverride;
+			const sort = sortOverride ?? (this.wasSorted ? this.restState.sort : null);
+			if (sort !== null && target.sort !== sort) {
+				target.sort = sort;
 				if (target.parent) target.parent.sortDirty = true;
 			}
+			this.wasSorted = sortOverride !== null;
 		} catch (error) {
 			console.error("Sequencer | motion aggregator threw; removing handler", error);
 			this.teardown(false);

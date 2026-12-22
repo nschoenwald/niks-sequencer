@@ -105,6 +105,27 @@ export default {
     };
   },
 
+  /**
+   * Every file or database path this section could play, as opposed to `_determineFile`, which picks one of them.
+   *
+   * @returns {Promise<string[]>}
+   */
+  async _getPreloadFiles(inFile = this._file) {
+    if (Array.isArray(inFile) || (inFile && typeof inFile === "object")) {
+      const files = await Promise.all(Object.values(inFile).map((file) => this._getPreloadFiles(file)));
+      return files.flat();
+    }
+    if (typeof inFile !== "string" || !inFile) return [];
+    inFile = this._applyMustache(inFile);
+    if (Sequencer.Database.entryExists(inFile)) return [inFile];
+    try {
+      return [await this._applyWildcard(this._applyBaseFolder(inFile))].flat().filter(Boolean);
+    } catch (error) {
+      lib.debug_error(`Could not find files to preload for ${inFile}`, error);
+      return [];
+    }
+  },
+
   _applyBaseFolder(inFile) {
     if (Array.isArray(inFile))
       return inFile.map((file) => this._applyBaseFolder(file));

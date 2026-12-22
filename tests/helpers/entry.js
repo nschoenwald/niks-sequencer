@@ -1,0 +1,23 @@
+// Everything the tests need from the source, bundled into one file by load.mjs
+export { default as flagManager } from "@/utils/flag-manager.js";
+export * as persistence from "@/utils/persistence.js";
+export * as sockets from "@/sockets.js";
+export { default as EffectManager } from "@/modules/sequencer-effect-manager.js";
+export { default as SoundManager } from "@/modules/sequencer-sound-manager.js";
+export { default as MotionManager } from "@/modules/sequencer-motion-manager.js";
+export { default as SequenceManager } from "@/modules/sequence-manager.js";
+export { default as Sequence } from "@/modules/sequencer.js";
+export { default as Database } from "@/modules/sequencer-database.js";
+export { default as FileCache } from "@/modules/sequencer-file-cache.js";
+export { default as Preloader } from "@/modules/sequencer-preloader.js";
+export { default as AnimationEngine } from "@/modules/sequencer-animation-engine.js";
+export { default as SpritesheetPreparer } from "@/modules/sequencer-spritesheet-preparer.js";
+export { default as CanvasEffect } from "@/canvas-effects/canvas-effect.js";
+export { default as AnimationSection } from "@/sections/animation.js";
+export { default as EffectSection } from "@/sections/effect.js";
+export { default as SoundSection } from "@/sections/sound.js";
+export { default as CONSTANTS } from "@/constants.js";
+export * as sounds from "@/sounds/sequencer-sound.js";
+export * as lib from "@/lib/lib.js";
+export * as tileAnimation from "@/modules/sequencer-tile-animation.js";
+export { PlaceableMotionAggregator } from "@/modules/sequencer-motion-manager.js";

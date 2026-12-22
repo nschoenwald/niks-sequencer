@@ -5,12 +5,20 @@ import flagManager from "../utils/flag-manager.js";
 import CONSTANTS from "../constants.js";
 import SequenceManager from "./sequence-manager.js";
 import { EffectsUIApp } from "../formapplications/effects-ui/effects-ui-app.js";
-import PasteManager from "./sequencer-paste-manager.js";
+import { PersistentStore, isActorEntry } from "../utils/persistence.js";
 
 const PositionContainer = new Map();
 const TemporaryPositionsContainer = new Map();
 
 export default class SequencerEffectManager {
+
+	static #store;
+
+	/** Created on first use: this module and the persistence layer import each other */
+	static get store() {
+		return (this.#store ??= new PersistentStore({ kind: "effects", playHandler: SOCKET_HANDLERS.PLAY_EFFECT }));
+	}
+
 	/**
 	 * Returns all the currently running effects on the canvas
 	 *
@@ -60,12 +68,13 @@ export default class SequencerEffectManager {
 	 * @param {object} inFilter An object containing filters that determine which effects to return
 	 *                             - object: An ID or a PlaceableObject
 	 *                             - name: The name of the effect
-	 *                             - sceneId: the ID of the scene to search within
+	 *                             - sceneId: the ID of the scene to search within, defaults to the viewed scene if
+	 *                               there is no other filter
 	 * @returns {Array} An array containing effects that match the given filter
 	 */
 	static getEffects(inFilter = {}) {
-		const filters = this._validateFilters(inFilter);
-		if (!inFilter)
+		const filters = this._validateFilters(inFilter, { allowEmpty: true });
+		if (!filters)
 			throw lib.custom_error(
 				"Sequencer",
 				"EffectManager | getEffects | Incorrect or incomplete parameters provided"
@@ -160,9 +169,7 @@ export default class SequencerEffectManager {
 			this._filterEffects(inFilter)
 				.filter((effect) => effect.userCanDelete)
 				.map((effect) => {
-					return effect.data?.persistOptions?.persistTokenPrototype && lib.is_UUID(effect?.data.source) && effect.data?.attachTo?.active
-						? effect.data?.persistOptions?.id ?? effect.id
-						: effect.id;
+					return isActorEntry(effect.data) ? effect.data.persistOptions.id ?? effect.id : effect.id;
 				})
 		);
 	}
@@ -191,16 +198,14 @@ export default class SequencerEffectManager {
 	 * @private
 	 */
 	static _filterEffects(inFilter) {
-		if (inFilter.name) {
-			inFilter.name = new RegExp(
-				"^" + lib.str_to_search_regex_str(lib.safe_str(inFilter.name)) + "$",
-				"gu"
-			);
-		}
+		const name = inFilter.name
+			? new RegExp("^" + lib.str_to_search_regex_str(lib.safe_str(inFilter.name)) + "$", "u")
+			: null;
 		return this.effects.filter((effect) => {
 			return (
 				(!inFilter.effects || inFilter.effects.includes(effect.id)) &&
-				(!inFilter.name || (effect.data.name && effect.data.name.match(inFilter.name)?.length)) &&
+				(!name || (effect.data.name && name.test(effect.data.name))) &&
+				(!inFilter.sceneId || inFilter.sceneId === effect.data.sceneId) &&
 				(!inFilter.source || inFilter.source === effect.data.source) &&
 				(!inFilter.target || inFilter.target === effect.data.target) &&
 				(!inFilter.origin || inFilter.origin === effect.data.origin)
@@ -257,85 +262,76 @@ export default class SequencerEffectManager {
 	/**
 	 * Validates the filter given to any of the above public methods
 	 *
-	 * @param inFilter
-	 * @returns {boolean}
+	 * @param {object} inFilter
+	 * @param {object} [options]
+	 * @param {boolean} [options.allowEmpty]    Whether no filter at all stands for everything on the viewed scene
+	 * @returns {object|false} A normalized copy, or false if nothing in the filter narrows down the effects
 	 * @private
 	 */
-	static _validateFilters(inFilter) {
-		if (inFilter?.sceneId) {
-			if (typeof inFilter.sceneId !== "string")
+	static _validateFilters(inFilter, { allowEmpty = false } = {}) {
+		if (!inFilter || typeof inFilter !== "object") return false;
+		const filter = { ...inFilter };
+
+		if (filter.sceneId) {
+			if (typeof filter.sceneId !== "string")
 				throw lib.custom_error(
 					"Sequencer",
 					"EffectManager | inFilter.sceneId must be of type string"
 				);
-			if (!game.scenes.get(inFilter.sceneId))
+			if (!game.scenes.get(filter.sceneId))
 				throw lib.custom_error(
 					"Sequencer",
 					"EffectManager | inFilter.sceneId must be a valid scene id (could not find scene)"
 				);
-		} else {
-			inFilter.sceneId = game.user.viewedScene;
+		} else if (allowEmpty && !Object.keys(filter).length) {
+			filter.sceneId = game.user.viewedScene;
 		}
 
-		if (inFilter?.object) {
-			inFilter.source = this._validateObject(inFilter.object, inFilter.sceneId);
-			delete inFilter.object;
+		const objectSceneId = filter.sceneId || game.user.viewedScene;
+
+		if (filter.object) {
+			filter.source = this._validateObject(filter.object, objectSceneId);
+		} else if (filter.source) {
+			filter.source = this._validateObject(filter.source, objectSceneId);
 		}
 
-		if (inFilter?.source) {
-			inFilter.source = this._validateObject(inFilter.source, inFilter.sceneId);
+		if (filter.target) {
+			filter.target = this._validateObject(filter.target, objectSceneId);
 		}
 
-		if (inFilter?.target) {
-			inFilter.target = this._validateObject(inFilter.target, inFilter.sceneId);
-		}
-
-		if (inFilter?.name && typeof inFilter?.name !== "string")
+		if (filter.name && typeof filter.name !== "string")
 			throw lib.custom_error(
 				"Sequencer",
 				"EffectManager | inFilter.name must be of type string"
 			);
-		if (inFilter?.origin && typeof inFilter?.origin !== "string")
+		if (filter.origin && typeof filter.origin !== "string")
 			throw lib.custom_error(
 				"Sequencer",
 				"EffectManager | inFilter.origin must be of type string"
 			);
 
-		if (inFilter?.effects) {
-			if (!Array.isArray(inFilter.effects))
-				inFilter.effects = [inFilter.effects];
-			inFilter.effects = inFilter.effects.map((effect) => {
+		if (filter.effects) {
+			filter.effects = (Array.isArray(filter.effects) ? filter.effects : [filter.effects]).map((effect) => {
 				if (!(typeof effect === "string" || effect instanceof CanvasEffect))
 					throw lib.custom_error(
 						"Sequencer",
 						"EffectManager | collections in inFilter.effects must be of type string or CanvasEffect"
 					);
-				if (effect instanceof CanvasEffect) return effect.id;
-				return effect;
+				return effect instanceof CanvasEffect ? effect.id : effect;
 			});
 		}
 
-		if (
-			!inFilter.name &&
-			!inFilter.origin &&
-			!inFilter.target &&
-			!inFilter.sceneId &&
-			!inFilter.effects &&
-			!inFilter.origin
-		)
-			return false;
+		const { effects, name, source, target, sceneId, origin } = filter;
+		if (!effects && !name && !source && !target && !sceneId && !origin) return false;
 
-		return foundry.utils.mergeObject(
-			{
-				effects: false,
-				name: false,
-				source: false,
-				target: false,
-				sceneId: false,
-				origin: false,
-			},
-			inFilter
-		);
+		return {
+			effects: effects || false,
+			name: name || false,
+			source: source || false,
+			target: target || false,
+			sceneId: sceneId || false,
+			origin: origin || false,
+		};
 	}
 
 	/**
@@ -485,46 +481,19 @@ export default class SequencerEffectManager {
 	 */
 	static async initializePersistentEffects() {
 		await this.tearDownPersistentEffects();
-		let docEffectsMap = {};
-		let databaseEffects = foundry.utils.deepClone(flagManager.getDatabaseFlags().effects);
-		let effectsToRemove = {}
-		for (let [uuid, effects] of Object.entries(databaseEffects)) {
-			let doc = fromUuidSync(uuid);
-			if (doc instanceof foundry.documents.Actor && doc.prototypeToken.actorLink) {
-				for (let token of doc.getActiveTokens()) {
-					let tokenEffects = foundry.utils.deepClone(effects);
-					docEffectsMap[token.document.uuid] = tokenEffects.map(([id, effect]) => {
-						this._repointEffectDataToDocument(effect, token.document.uuid);
-						return [id, effect];
-					})
-				}
-			} else if (doc) {
-				if (doc === canvas.scene || doc.parent?.id === canvas.scene.id) {
-					docEffectsMap[uuid] = effects;
-				}
-			} else {
-				effectsToRemove[uuid] = effects;
-			}
-		}
-		const promises = Object.entries(docEffectsMap)
-			.map(([uuid, effects]) => {
-				return this._playEffectMap(effects, fromUuidSync(uuid));
-			})
-			.flat();
-		for (let [uuid, effects] of Object.entries(effectsToRemove)) {
-			flagManager.removeFlags(uuid, {
-				effects, removeAllEffects: true
-			});
-		}
-		return Promise.all(promises).then(() => {
-			Hooks.callAll("sequencerEffectManagerReady");
-		});
+		const promises = Array.from(this.store.collectForScene(), ([uuid, effects]) =>
+			this._playEffectMap(effects, fromUuidSync(uuid))
+		);
+		await Promise.all(promises);
+		Hooks.callAll("sequencerEffectManagerReady");
 	}
 
 	/**
 	 * Tears down persisting effects when the scene is unloaded
 	 */
 	static tearDownPersistentEffects() {
+		PositionContainer.clear();
+		TemporaryPositionsContainer.clear();
 		return Promise.allSettled(
 			this.effects.map((effect) => {
 				SequenceManager.VisibleEffects.delete(effect.id);
@@ -541,27 +510,6 @@ export default class SequencerEffectManager {
 		Hooks.on("createRegion", this._documentCreated.bind(this));
 	}
 
-	static _repointEffectDataToDocument(effectData, inDocumentUuid) {
-		if (lib.is_UUID(effectData.source)) {
-			const maskIndex = effectData.masks?.indexOf(effectData.source) ?? -1;
-			if (maskIndex !== -1) {
-				effectData.masks[maskIndex] = inDocumentUuid;
-			}
-			effectData.source = inDocumentUuid;
-		}
-		effectData.sceneId = inDocumentUuid.split(".")[1];
-	}
-
-	static _patchEffectDataForDocument(inDocumentUuid, effects) {
-		return effects.map((effect) => {
-			effect[0] = foundry.utils.randomID();
-			const effectData = effect[1];
-			effectData._id = effect[0];
-			this._repointEffectDataToDocument(effectData, inDocumentUuid);
-			return effect;
-		});
-	}
-
 	/**
 	 * Plays the effects of a given document on creation
 	 *
@@ -569,31 +517,8 @@ export default class SequencerEffectManager {
 	 * @returns {*}
 	 */
 	static async _documentCreated(inDocument) {
-		let effects = flagManager.getEffectFlags(inDocument);
-		if (inDocument instanceof TokenDocument && inDocument?.actorLink) {
-			let actorEffects = flagManager.getEffectFlags(inDocument?.actor);
-			if (actorEffects.length) {
-				actorEffects = this._patchEffectDataForDocument(
-					inDocument.uuid,
-					actorEffects
-				);
-			}
-			effects = effects.concat(actorEffects);
-		}
-		const sourceUuid = PasteManager.consume(inDocument);
-		if (sourceUuid) {
-			const sourceEffects = flagManager.getEffectFlags({ uuid: sourceUuid });
-			if (sourceEffects.length) {
-				const rekeyed = this._patchEffectDataForDocument(inDocument.uuid, sourceEffects);
-				const effectDatas = rekeyed.map(([, data]) => data);
-				flagManager.addFlags(inDocument.uuid, { effects: effectDatas });
-				for (const effectData of effectDatas) {
-					sequencerSocket.executeForOthers(SOCKET_HANDLERS.PLAY_EFFECT, effectData, false);
-				}
-				effects = effects.concat(rekeyed);
-			}
-		}
-		if (!effects?.length) return;
+		const effects = this.store.collectForCreatedDocument(inDocument);
+		if (!effects.length) return;
 		return this._playEffectMap(effects, inDocument);
 	}
 
@@ -616,7 +541,7 @@ export default class SequencerEffectManager {
 						`Sequencer`,
 						`Removed effect from ${inDocument.uuid} as it no longer had a valid source or target`
 					);
-					return flagManager.removeFlags(inDocument.uuid, { effects: effect });
+					return flagManager.removeFlags(inDocument.uuid, { effects: effect[0] });
 				}
 				return this._playEffect(effect[1], false)
 					.then((result) => {
@@ -639,90 +564,7 @@ export default class SequencerEffectManager {
 	 * @private
 	 */
 	static async _endManyEffects(inEffectIds = false) {
-		const actorEffectsToEnd = this.effects.filter((effect) => {
-			return (
-				effect.context?.actorLink &&
-				effect.context?.actor &&
-				inEffectIds.includes(effect.data?.persistOptions?.id)
-			);
-		});
-		const effectsByActorUuid = Object.values(
-			lib.group_by(actorEffectsToEnd, "context.actor.uuid")
-		);
-
-		const regularEffectsToEnd = this.effects.filter((effect) => {
-			return (
-				inEffectIds.includes(effect.id) ||
-				(!(effect.context?.actorLink && effect.context?.actor) &&
-					inEffectIds.includes(effect.data?.persistOptions?.id))
-			);
-		});
-		const effectsByContextUuid = Object.values(
-			lib.group_by(regularEffectsToEnd, "context.uuid")
-		);
-
-		effectsByContextUuid.forEach((effects) => {
-			effects = effects.filter(
-				(effect) => effect.data.persist && !effect.data.temporary
-			);
-			if (!effects.length) return;
-			const effectData = effects.map((effect) => effect.data);
-			flagManager.removeFlags(
-				effects[0].context.uuid,
-				{ effects: effectData, removeAllEffects: !inEffectIds }
-			);
-		});
-
-		effectsByActorUuid.forEach((effects) => {
-			effects = effects.filter(
-				(effect) => effect.data.persist && !effect.data.temporary
-			);
-			if (!effects.length) return;
-
-			const effectContext = effects[0].context;
-			const effectData = effects.map((effect) => effect.data);
-
-			if (
-				!(
-					effectContext instanceof TokenDocument &&
-					effectContext.actorLink &&
-					effectContext.actor &&
-					effectContext.actor?.prototypeToken?.actorLink
-				)
-			) {
-				return;
-			}
-
-			const persistentEffectData = effectData.filter(
-				(data) => lib.is_UUID(data?.source) && data?.persistOptions?.persistTokenPrototype
-			);
-			if (!persistentEffectData.length) return;
-
-			const actorEffects = flagManager.getEffectFlags(effectContext.actor);
-			const applicableActorEffects = actorEffects
-				.filter((effect) => {
-					return (
-						lib.is_UUID(effect[1]?.source) &&
-						effect[1]?.persistOptions?.persistTokenPrototype &&
-						persistentEffectData.some(
-							(persistentEffect) =>
-								persistentEffect.persistOptions.id ===
-								effect[1]?.persistOptions?.id
-						)
-					);
-				})
-				.map((e) => e[0]);
-
-			flagManager.removeFlags(
-				effectContext.actor.uuid,
-				{ effects: applicableActorEffects, removeAllEffects: !inEffectIds }
-			);
-		});
-
-		const effectsToEnd = effectsByContextUuid
-			.concat(effectsByActorUuid)
-			.deepFlatten();
-
+		const effectsToEnd = this.store.removeEnded(this.effects, inEffectIds);
 		return Promise.allSettled(
 			effectsToEnd.map((effect) => this._removeEffect(effect))
 		);

@@ -979,7 +979,7 @@ Examples:
 
 Loops a property between a set of values on the target.
 
-If no `options.loops` are provided, the animation is indefinite (lasts forever).
+If no `options.loops` are provided, or it is `0`, the animation is indefinite (lasts forever). Otherwise it goes through all values that many times.
 
 `options.pingPong` sets whether loop should interpolate to the first value after it reaches the last value, or simply set it to the first value.
 

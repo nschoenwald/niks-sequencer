@@ -100,7 +100,16 @@ export class SequencerInterfaceLayer extends foundry.canvas.layers.InteractionLa
 	render(...args) {
 		super.render(...args);
 		this._setup();
+
+		// While the layer isn't in use, there is only something to draw when an effect or sound is hovered in the
+		// Effect Manager. Hiding the container also skips the filters of its children.
+		const hasContent = this.isActive || SelectionManager.hoveredEffects.size > 0
+			|| !!SelectionManager.hoveredEffectUI || !!SelectionManager.hoveredSoundUI;
+		if (!hasContent && !this.UIContainer.visible) return;
 		this._clearChildren();
+		this.UIContainer.visible = hasContent;
+		if (!hasContent) return;
+
 		this._drawHoveredEffectElements();
 		this._drawVisualizedSounds();
 		if (!this.isActive) return;
@@ -112,7 +121,7 @@ export class SequencerInterfaceLayer extends foundry.canvas.layers.InteractionLa
 
 	_drawVisualizedSounds() {
 		let sound = SelectionManager.hoveredSoundUI;
-		if (!sound || sound.status === SequencerSoundManager.states.ENDED || !sound.data.source) return;
+		if (!sound || sound.state === SequencerSoundManager.states.ENDED || !sound.data.source) return;
 
 		const baseRadius = sound.data.locationOptions?.radius;
 		if (!lib.is_real_number(baseRadius)) return;

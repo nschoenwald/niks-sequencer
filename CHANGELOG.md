@@ -1,5 +1,25 @@
 ## Changelog
 
+# Version 4.3.2.n8
+- *Sounds* - Persistent sounds are no longer deleted when you switch to another scene. They stop there and play again when you come back
+- *Sounds* - Fixed fades: sounds fade in to their own volume instead of full volume, persistent sounds with a fade-in no longer go silent after the first loop, and persistent sounds fade out when they are ended instead of during their first loop
+- *Sounds* - Fixed `.loopOptions()`: the delay between loops is used, and the sequence waits exactly as long as the sound plays
+- *Sounds* - Persistent sounds attached to a token end when the token is deleted, `bindVisibility: false` works, and a file that can't be loaded no longer retries forever
+- *Effects* - Fixed stretched effects with `requiresLineOfSight`: they now end, or hide with `hideLineOfSight`, when a wall blocks the view between the two ends. This caused an error in Foundry V14 before
+- *Effects* - Effects for a token and for its actor now both show after loading a scene, ending an actor's effect ends it on all of its tokens, and saving several effects in quick succession no longer loses some of them
+- *Effects* - Animations at the end of an effect now also work for the whole effect and with screen-space values, `.loopProperty()` plays the set number of loops, and effects shown faded to other users keep their opacity when attached to a token
+- *Effects* - An effect attached to two tokens now shows as long as you can see one of them, like other stretched effects
+- *Effects* - An effect that can't be shown no longer lingers invisibly or holds up its sequence
+- *Animations* - Tiles now move, turn and fade smoothly for everyone and are saved once per animation, instead of being saved again for every frame
+- *Animations* - Tokens now fade and rotate out at the end of an animation, as documented, and *closest square* works for tokens and tiles that aren't square. Snapping to the grid no longer drops the elevation
+- *Motions* - Tokens go back to their normal size, opacity, color and sorting when one of several motions ends
+- *Sequences* - An error in one section no longer leaves a sequence hanging. Cancelling a crosshair now also stops everything after it, including `.thenDo()`
+- *Sequences* - The same sequence can be played more than once, and random mirroring is decided again each time
+- *Sequences* - Ending effects or sounds with an empty filter now shows an error instead of ending all of them
+- *Permissions* - Players without permission to create sounds can no longer play them for others, and requests that move or fade a token or tile can no longer change anything else in the world
+- *GMs* - With several GMs connected, token and tile animations started by an assistant or second GM now work
+- *Performance* - A video needed by several effects at once is downloaded only once, preloading loads a few files at a time, and the effect layer does no work while nothing is selected or hovered
+
 # Version 4.3.2.n7
 - *Spritesheets* - Preparing animations in the background is switched off for now, and its setting **Prepare Animations in the Background** is hidden. Looping effects are turned into spritesheets when they first play, as before 4.3.2.n2, and animations already prepared in your browser are still used
 - *Foundry* - Foundry 14.371 is now the minimum version

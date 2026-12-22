@@ -161,7 +161,7 @@ export default class AnimatedSpriteMesh extends TilingSpriteMesh {
 		for (let i = 0; i < frames.length; ++i) {
 			textures.push(PIXI.Texture.from(frames[i]));
 		}
-		return new AnimatedSprite(textures);
+		return new this(textures);
 	}
 	/**
 	 * A short hand way of creating an AnimatedSprite from an array of image ids.
@@ -173,7 +173,7 @@ export default class AnimatedSpriteMesh extends TilingSpriteMesh {
 		for (let i = 0; i < images.length; ++i) {
 			textures.push(PIXI.Texture.from(images[i]));
 		}
-		return new AnimatedSprite(textures);
+		return new this(textures);
 	}
 	/**
 	 * The total number of frames in the AnimatedSprite. This is the same as number of textures

@@ -6,6 +6,7 @@ import SequencerEffectManager from "./modules/sequencer-effect-manager.js";
 import SequencerFoundryReplicator from "./modules/sequencer-foundry-replicator.js";
 import SequencerPreloader from './modules/sequencer-preloader.js'
 import SequencerMotionManager from "./modules/sequencer-motion-manager.js";
+import { animateTile } from "./modules/sequencer-tile-animation.js";
 
 
 /**
@@ -33,6 +34,28 @@ function queueDocumentUpdate(uuid, fn) {
 	return next;
 }
 
+/**
+ * What animation sections change on tokens and tiles. The active GM applies these for everyone, so anything else in a
+ * message is ignored: otherwise any connected user could change any document in the world through it.
+ */
+const ANIMATED_DOCUMENTS = ["Token", "Tile"];
+const ANIMATED_FIELDS = new Set([
+	"x", "y", "elevation", "rotation", "alpha", "texture.tint", "hidden", "video.volume",
+]);
+
+async function updateAnimatedDocument(documentUuid, updates, options = {}) {
+	const document = await fromUuid(documentUuid);
+	if (!document) return;
+	if (!ANIMATED_DOCUMENTS.includes(document.documentName)) {
+		lib.custom_warning("Sequencer", `Ignored an animation of ${documentUuid}, only tokens and tiles can be animated`);
+		return;
+	}
+	const allowed = Object.fromEntries(Object.entries(updates ?? {}).filter(([key]) => ANIMATED_FIELDS.has(key)));
+	if (!Object.keys(allowed).length) return;
+	const { animate, animation, teleport } = options;
+	return document.update(allowed, { animate, animation, teleport });
+}
+
 const RECIPIENT_TYPES = {
 	GM: 0,
 	SUPERUSER: 1,
@@ -52,6 +75,7 @@ export const SOCKET_HANDLERS = {
   PING: "ping",
   PONG: "pong",
   UPDATE_DOCUMENT: "updateDocument",
+  ANIMATE_TILE: "animateTile",
   ADD_FLAGS: "addFlags",
   REMOVE_FLAGS: "removeFlags",
   UPDATE_EFFECT_POSITION: "updateEffectPosition",
@@ -98,14 +122,11 @@ const SOCKET_CALLBACKS = {
 		return SequencerPreloader.handlePong(...data.payload)
 	},
 	[SOCKET_HANDLERS.UPDATE_DOCUMENT]: (data) => {
-		let [documentUuid, updates, animate] = data.payload;
-		return queueDocumentUpdate(documentUuid, async () => {
-			const document = await fromUuid(documentUuid);
-			if(!document) {
-				return;
-			}
-			return document.update(updates, animate);
-		});
+		const [documentUuid, updates, animate] = data.payload;
+		return queueDocumentUpdate(documentUuid, () => updateAnimatedDocument(documentUuid, updates, animate));
+	},
+	[SOCKET_HANDLERS.ANIMATE_TILE]: (data) => {
+		return animateTile(...data.payload);
 	},
 	[SOCKET_HANDLERS.ADD_FLAGS]: (data) => {
 		return FlagManager._addFlags(...data.payload)
@@ -148,7 +169,8 @@ export class SequencerSocket {
 
 	executeAsGM(type, ...args) {
 		let data = { senderId: game.user.id, sendType: RECIPIENT_TYPES.GM, type, payload: args };
-		if(game.user.isGM){
+		// _executeSocket only lets the active GM through, so another GM has to send this on like everyone else
+		if(game.user.isActiveGM){
 			return this._executeSocket(data);
 		}
 		if(!game.users.activeGM){

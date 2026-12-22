@@ -46,26 +46,18 @@ export const InteractionManager = {
     });
 
     window.addEventListener("mouseup", (event) => {
-      if (!canvas.ready) return;
-      if (!this.isLayerActive) return;
-      const hover = document.elementFromPoint(event.clientX, event.clientY);
-      if (!hover || hover.id !== "board") return;
-      if (document.activeElement.tagName !== "BODY") return;
-
       const button = event.button;
       if (!(button === 0 || button === 2)) return;
-      if (button === 0) {
-        this.state.LeftMouseDown = false;
-        this._propagateEvent("mouseLeftUp");
-        this.state.Dragging = false;
-        this.startDragPosition = false;
-      }
-      if (button === 2) {
-        this.state.RightMouseDown = false;
-        this._propagateEvent("mouseRightUp");
-        this.state.Dragging = false;
-        this.startDragPosition = false;
-      }
+      const hover = document.elementFromPoint(event.clientX, event.clientY);
+      const onCanvas = canvas.ready && this.isLayerActive && hover?.id === "board"
+        && document.activeElement.tagName === "BODY";
+
+      // Wherever the button was released, it is no longer held
+      if (button === 0) this.state.LeftMouseDown = false;
+      else this.state.RightMouseDown = false;
+      if (onCanvas) this._propagateEvent(button === 0 ? "mouseLeftUp" : "mouseRightUp");
+      this.state.Dragging = false;
+      this.startDragPosition = false;
     });
 
     window.addEventListener("mousemove", (event) => {

@@ -89,7 +89,7 @@ await Sequencer.EffectManager.endEffects({ name: "*test*" })
 
 </details>
 
-Functionally the same as `getEffects`, except this instead ends any effect(s) that match the given filters.
+Functionally the same as `getEffects`, except this instead ends any effect(s) that match the given filters. At least one filter is needed; an empty object, or a filter whose value is `undefined`, throws an error instead of ending every effect.
 
 You can only end effects you created, unless you are a GM.
 

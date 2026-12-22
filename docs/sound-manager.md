@@ -76,7 +76,7 @@ await Sequencer.SoundManager.endSounds({ name: "*test*" })
 
 </details>
 
-Functionally the same as `getSounds`, except this instead ends any sound(s) that match the given filters.
+Functionally the same as `getSounds`, except this instead ends any sound(s) that match the given filters. At least one filter is needed; an empty object, or a filter whose value is `undefined`, throws an error instead of ending every sound.
 
 You can only end sounds you created, unless you are a GM.
 

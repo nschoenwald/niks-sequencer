@@ -41,6 +41,7 @@
   "scripts": {
     "build": "vite build",
     "dev": "vite",
-    "eslint": "eslint ."
+    "eslint": "eslint .",
+    "test": "node --test --test-force-exit \"tests/*.test.mjs\""
   }
 }

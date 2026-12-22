@@ -2,10 +2,26 @@ import * as lib from "../lib/lib.js";
 import * as canvaslib from "../lib/canvas-lib.js";
 import { sequencerSocket, SOCKET_HANDLERS } from "../sockets.js";
 import CONSTANTS from "../constants.js";
+import { isActorEntry } from "./persistence.js";
+
+/** The kinds of data in the database, with the flag each is stored under and the option that removes all of a document's */
+const KINDS = {
+	effects: { flag: CONSTANTS.EFFECTS_FLAG, removeAll: "removeAllEffects" },
+	motions: { flag: CONSTANTS.MOTIONS_FLAG, removeAll: "removeAllMotions" },
+	sounds: { flag: CONSTANTS.SOUNDS_FLAG, removeAll: "removeAllSounds" },
+};
+
+const MAX_WRITE_ATTEMPTS = 3;
+
+const toArray = (value) => (Array.isArray(value) ? value : value ? [value] : []);
+
+/** Changes can name an entry by its id, its data, or as the stored `[id, data]` pair */
+const entryId = (entry) => (typeof entry === "string" ? entry : Array.isArray(entry) ? entry[0] : entry?._id);
 
 const flagManager = {
-	flagAddBuffer: new Map(),
-	flagRemoveBuffer: new Map(),
+	/** Changes that haven't been written to the database yet, oldest first */
+	pendingChanges: [],
+	_writing: Promise.resolve(),
 	_latestEffectFlagVersion: false,
 	_latestSoundFlagVersion: false,
 	_latestMotionFlagVersion: false,
@@ -36,6 +52,10 @@ const flagManager = {
 		for (const hook of ["createJournalEntry", "updateJournalEntry", "deleteJournalEntry"]) {
 			Hooks.on(hook, () => this._clearDatabaseCache());
 		}
+		// Changes made before the database existed
+		Hooks.on("createJournalEntry", () => {
+			if (this.pendingChanges.length) this.updateFlags();
+		});
 		Hooks.on("preDeleteJournalEntry", (doc) => {
 			let database = this.database;
 			if(!database) return;
@@ -391,255 +411,127 @@ const flagManager = {
 	},
 
 	_addFlags: (inObjectUUID, effects, motions, sounds) => {
-		if (!Array.isArray(effects)) effects = [effects];
-		if (!Array.isArray(motions)) motions = [motions];
-		if (!Array.isArray(sounds)) sounds = [sounds];
+		flagManager._queueChange(inObjectUUID, {
+			add: { effects: toArray(effects), motions: toArray(motions), sounds: toArray(sounds) },
+		});
+	},
 
-		let flagsToSet = flagManager.flagAddBuffer.get(inObjectUUID) ?? {
-			effects: [],
-			motions: [],
-			sounds: [],
-		};
+	_removeFlags: (inObjectUUID, options = {}) => {
+		const change = { remove: {}, removeAll: {} };
+		for (const [kind, { removeAll }] of Object.entries(KINDS)) {
+			change.remove[kind] = toArray(options[kind]).map(entryId).filter(Boolean);
+			change.removeAll[kind] = !!options[removeAll];
+		}
+		flagManager._queueChange(inObjectUUID, change);
+	},
 
-		flagsToSet.effects.push(...effects);
-		flagsToSet.motions.push(...motions);
-		flagsToSet.sounds.push(...sounds);
-
-		flagManager.flagAddBuffer.set(inObjectUUID, flagsToSet);
-
+	_queueChange(uuid, change) {
+		if (!uuid) return;
+		flagManager.pendingChanges.push({ uuid, attempts: 0, ...change });
 		flagManager.updateFlags();
 	},
 
-	_removeFlags: (inObjectUUID, {
-		effects=[],
-		removeAllEffects = false,
-		motions=[],
-		removeAllMotions=false,
-		sounds=[],
-		removeAllSounds=false
-	}={}) => {
-		if (effects && !Array.isArray(effects)) effects = [effects];
-		if (motions && !Array.isArray(motions)) motions = [motions];
-		if (sounds && !Array.isArray(sounds)) sounds = [sounds];
+	updateFlags: foundry.utils.debounce(() => flagManager._writeChanges(), 250),
 
-		let flagsToSet = flagManager.flagRemoveBuffer.get(inObjectUUID) ?? {
-			effects: [],
-			motions: [],
-			sounds: [],
-			removeAllEffects: removeAllEffects,
-			removeAllMotions: removeAllMotions,
-			removeAllSounds: removeAllSounds,
-		};
-
-		if (effects) flagsToSet.effects.push(...effects);
-		if (motions) flagsToSet.motions.push(...motions);
-		if (sounds) flagsToSet.sounds.push(...sounds);
-
-		flagManager.flagRemoveBuffer.set(inObjectUUID, flagsToSet);
-
-		flagManager.updateFlags();
+	/**
+	 * Writes the pending changes to the database, after any write that is still in progress. Each write replaces a
+	 * document's whole list, so it has to start from the result of the one before it.
+	 *
+	 * @returns {Promise}
+	 */
+	_writeChanges() {
+		flagManager._writing = flagManager._writing.then(async () => {
+			const database = flagManager.database;
+			if (!database || !flagManager.pendingChanges.length) return;
+			const changes = flagManager.pendingChanges;
+			flagManager.pendingChanges = [];
+			try {
+				const update = flagManager._buildUpdate(changes);
+				if (Object.keys(update).length) await database.update(update);
+			} catch (error) {
+				console.error("Sequencer | Could not save persistent effects, sounds or motions", error);
+				const retry = changes.filter((change) => ++change.attempts < MAX_WRITE_ATTEMPTS);
+				flagManager.pendingChanges = retry.concat(flagManager.pendingChanges);
+				if (retry.length) flagManager.updateFlags();
+			}
+			flagManager._clearDatabaseCache();
+		});
+		return flagManager._writing;
 	},
 
-	updateFlags: foundry.utils.debounce(async () => {
-		let database = flagManager.database;
-		if(!database) return;
+	/**
+	 * Applies changes to the stored entries, and returns the database update for the documents that changed.
+	 *
+	 * Entries for every linked token of an actor (`persistTokenPrototype`) are stored on the actor.
+	 *
+	 * @param {Array<object>} changes
+	 * @returns {object}
+	 */
+	_buildUpdate(changes) {
+		const update = {};
+		const documents = new Map();
+		const getDocument = (uuid) => {
+			if (!documents.has(uuid)) documents.set(uuid, fromUuidSync(uuid));
+			return documents.get(uuid);
+		};
 
-		let flagsToAdd = Array.from(flagManager.flagAddBuffer);
-		let flagsToRemove = Array.from(flagManager.flagRemoveBuffer);
-
-		if(flagsToAdd.length === 0 && flagsToRemove.length === 0) return;
-
-		flagManager.flagAddBuffer.clear();
-		flagManager.flagRemoveBuffer.clear();
-
-		flagsToAdd.forEach((entry) => (entry[1].original = true));
-		flagsToRemove.forEach((entry) => (entry[1].original = true));
-
-		const objects = new Set([
-			...flagsToAdd.map((effect) => effect[0]).filter(Boolean),
-			...flagsToRemove.map((effect) => effect[0]).filter(Boolean),
-		]);
-
-		flagsToAdd = new Map(flagsToAdd);
-		flagsToRemove = new Map(flagsToRemove);
-
-		const effectUpdate = {};
-		const motionUpdate = {};
-		const soundUpdate = {};
-
-		const allEffectFlags = flagManager.getDatabaseFlags().effects;
-		const allMotionFlags = flagManager.getDatabaseFlags().motions;
-		const allSoundFlags = flagManager.getDatabaseFlags().sounds;
-
-		for (let objectUUID of objects) {
-			let object = fromUuidSync(objectUUID);
-
-			if (!object) {
-				lib.forceDeletionKeyWrapper(effectUpdate, "-=" + objectUUID.replaceAll(".", "-"));
-				lib.forceDeletionKeyWrapper(motionUpdate, "-=" + objectUUID.replaceAll(".", "-"));
-				lib.forceDeletionKeyWrapper(soundUpdate, "-=" + objectUUID.replaceAll(".", "-"));
-				continue;
-			}
-
-			const isLinkedToken = object instanceof TokenDocument && object.actorLink;
-			const isLinkedActor = object instanceof Actor && object.prototypeToken.actorLink;
-
-			let toAdd = flagsToAdd.get(objectUUID) ?? {
-				effects: [],
-				motions: [],
-				sounds: []
+		for (const [kind, { flag }] of Object.entries(KINDS)) {
+			const stored = flagManager.getDatabaseFlags()[kind];
+			// The entries of each document touched so far, shared by all changes of this write
+			const working = new Map();
+			const entriesOf = (uuid) => {
+				if (!working.has(uuid)) working.set(uuid, new Map(stored[uuid] ?? []));
+				return working.get(uuid);
 			};
-			let toRemove = flagsToRemove.get(objectUUID) ?? {
-				effects: [],
-				removeAllEffects: false,
-				motions: [],
-				removeAllMotions: false,
-				sounds: [],
-				removeAllSounds: false,
-			};
+			const changed = new Set();
 
-			let origExistingEffectFlags = allEffectFlags[object.uuid] ?? [];
-			if (isLinkedToken) {
-				origExistingEffectFlags = origExistingEffectFlags.concat(allEffectFlags[object?.actor?.uuid] ?? []);
-			}
-			const existingEffectFlags = new Map(origExistingEffectFlags);
-
-			let origExistingSoundFlags = allSoundFlags[object.uuid] ?? [];
-			if (isLinkedToken) {
-				origExistingSoundFlags = origExistingSoundFlags.concat(allSoundFlags[object?.actor?.uuid] ?? []);
-			}
-			const existingSoundFlags = new Map(origExistingSoundFlags);
-
-			const origExistingMotionFlags = allMotionFlags[object.uuid] ?? [];
-			const existingMotionFlags = new Map(origExistingMotionFlags);
-
-			if (toRemove?.removeAllEffects) {
-				toRemove.effects = Array.from(existingEffectFlags).map((entry) => entry[0]);
-			}
-
-			if (toRemove?.removeAllMotions) {
-				toRemove.motions = Array.from(existingMotionFlags).map((entry) => entry[0]);
-			}
-
-			if (toRemove?.removeAllSounds) {
-				toRemove.sounds = Array.from(existingSoundFlags).map((entry) => entry[0]);
-			}
-
-			for (let effect of toAdd.effects) {
-				if (typeof effect === "string") {
-					effect = existingEffectFlags.get(effect);
-					if (!effect) continue;
+			for (const change of changes) {
+				const object = getDocument(change.uuid);
+				if (!object) {
+					if (stored[change.uuid]) {
+						entriesOf(change.uuid).clear();
+						changed.add(change.uuid);
+					}
+					continue;
 				}
-				existingEffectFlags.set(effect._id, effect);
-			}
 
-			for (let motion of toAdd.motions) {
-				if (typeof motion === "string") {
-					motion = existingMotionFlags.get(motion);
-					if (!motion) continue;
+				const actorUuid = object instanceof TokenDocument && object.actorLink ? object.actor?.uuid : null;
+				const owners = actorUuid ? [change.uuid, actorUuid] : [change.uuid];
+
+				for (const entry of change.add?.[kind] ?? []) {
+					// An id alone refers to an entry that is stored already
+					if (typeof entry === "string") continue;
+					const owner = actorUuid && kind !== "motions" && isActorEntry(entry) ? actorUuid : change.uuid;
+					for (const uuid of owners) {
+						if (uuid !== owner && entriesOf(uuid).delete(entry._id)) changed.add(uuid);
+					}
+					entriesOf(owner).set(entry._id, entry);
+					changed.add(owner);
 				}
-				existingMotionFlags.set(motion._id, motion);
-			}
 
-			for (let sound of toAdd.sounds) {
-				if (typeof sound === "string") {
-					sound = existingSoundFlags.get(sound);
-					if (!sound) continue;
+				for (const uuid of owners) {
+					const entries = entriesOf(uuid);
+					if (change.removeAll?.[kind] && entries.size) {
+						entries.clear();
+						changed.add(uuid);
+					}
+					for (const id of change.remove?.[kind] ?? []) {
+						if (entries.delete(id)) changed.add(uuid);
+					}
 				}
-				existingSoundFlags.set(sound._id, sound);
 			}
 
-			for (let effect of toRemove.effects) {
-				if (typeof effect === "string") {
-					effect = existingEffectFlags.get(effect);
-					if (!effect) continue;
-				}
-				existingEffectFlags.delete(effect._id);
-			}
-
-			for (let sound of toRemove.sounds) {
-				if (typeof sound === "string") {
-					sound = existingSoundFlags.get(sound);
-					if (!sound) continue;
-				}
-				existingSoundFlags.delete(sound._id);
-			}
-
-			for (let motion of toRemove.motions) {
-				if (typeof motion === "string") {
-					motion = existingMotionFlags.get(motion);
-					if (!motion) continue;
-				}
-				existingMotionFlags.delete(motion._id);
-			}
-
-			let effectFlagsToSet = Array.from(existingEffectFlags);
-			let soundFlagsToSet = Array.from(existingSoundFlags);
-			let motionFlagsToSet = Array.from(existingMotionFlags);
-
-			let actorEffectFlags = [];
-			let actorSoundFlags = [];
-			let actor = object?.actor ?? object;
-			if (
-				actor instanceof foundry.documents.Actor &&
-				(isLinkedToken || isLinkedActor) &&
-				(toAdd.original || toRemove.original)
-			) {
-				actorEffectFlags = effectFlagsToSet.filter(
-					(effect) => lib.is_UUID(effect[1]?.source) && effect[1]?.attachTo?.active && effect[1]?.persistOptions?.persistTokenPrototype,
-				);
-				effectFlagsToSet = effectFlagsToSet.filter(
-					(effect) => !effect[1]?.persistOptions?.persistTokenPrototype || !lib.is_UUID(effect[1]?.source) || !effect[1]?.attachTo?.active,
-				);
-
-				actorSoundFlags = soundFlagsToSet.filter(
-					(sound) => lib.is_UUID(sound[1]?.source) && sound[1]?.attachTo?.active && sound[1]?.persistOptions?.persistTokenPrototype,
-				);
-				soundFlagsToSet = soundFlagsToSet.filter(
-					(sound) => !sound[1]?.persistOptions?.persistTokenPrototype || !lib.is_UUID(sound[1]?.source) || !sound[1]?.attachTo?.active,
-				);
-			}
-
-			let objectSanitizedUuid = object.uuid.replaceAll(".", "-");
-			if(effectFlagsToSet.length) {
-				effectUpdate[objectSanitizedUuid] = effectFlagsToSet;
-			}else{
-				lib.forceDeletionKeyWrapper(effectUpdate, "-=" + objectSanitizedUuid)
-			}
-
-			if(soundFlagsToSet.length) {
-				soundUpdate[objectSanitizedUuid] = soundFlagsToSet;
-			}else{
-				lib.forceDeletionKeyWrapper(soundUpdate, "-=" + objectSanitizedUuid)
-			}
-
-			if (motionFlagsToSet.length) {
-				motionUpdate[objectSanitizedUuid] = motionFlagsToSet;
-			} else {
-				lib.forceDeletionKeyWrapper(motionUpdate, "-=" + objectSanitizedUuid);
-			}
-
-			if(actor instanceof foundry.documents.Actor) {
-				let actorSanitizedUuid = actor.uuid.replaceAll(".", "-");
-				if (actorEffectFlags.length) {
-					effectUpdate[actorSanitizedUuid] = actorEffectFlags;
-				} else {
-					lib.forceDeletionKeyWrapper(effectUpdate, "-=" + actorSanitizedUuid)
-				}
-				if (actorSoundFlags.length) {
-					soundUpdate[actorSanitizedUuid] = actorSoundFlags;
-				} else {
-					lib.forceDeletionKeyWrapper(soundUpdate, "-=" + actorSanitizedUuid)
-				}
+			if (!changed.size) continue;
+			update[flag] = {};
+			for (const uuid of changed) {
+				const key = uuid.replaceAll(".", "-");
+				const entries = Array.from(entriesOf(uuid));
+				if (entries.length) update[flag][key] = entries;
+				else lib.forceDeletionKeyWrapper(update[flag], "-=" + key);
 			}
 		}
-
-		await database.update({
-			[CONSTANTS.EFFECTS_FLAG]: effectUpdate,
-			[CONSTANTS.MOTIONS_FLAG]: motionUpdate,
-			[CONSTANTS.SOUNDS_FLAG]: soundUpdate
-		});
-	}, 250),
+		return update;
+	},
 
 	/**
 	 * Returns the persistent-motion flags stored on the given document,

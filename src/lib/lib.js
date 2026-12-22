@@ -91,7 +91,7 @@ export function flip_negate(num_1, num_2) {
  */
 export function shuffle_array(inArray, twister = false) {
 	let shuffled = [...inArray];
-	const randomMethod = twister?.random ?? Math.random;
+	const randomMethod = twister ? () => twister.random() : Math.random;
 	for (let i = shuffled.length - 1; i > 0; i--) {
 		let j = Math.floor(randomMethod() * (i + 1));
 		let temp = shuffled[i];
@@ -154,7 +154,7 @@ export function random_object_element(
 	let keys = Object.keys(inObject).filter((k) => !k.startsWith("_"));
 	let choice = inObject[random_array_element(keys, { twister })];
 	if (typeof choice === "object" && recurse) {
-		return random_object_element(choice, { recurse: true });
+		return random_object_element(choice, { recurse: true, twister });
 	}
 	return choice;
 }
@@ -529,6 +529,30 @@ export function get_hash(input) {
 		hash |= 0; // to 32bit integer
 	}
 	return hash;
+}
+
+/**
+ * An id that belongs to another id, e.g. for one token's copy of an actor's effect. Every client gets the same result
+ * without having to be told, which matters because effects are updated and ended across clients by id.
+ *
+ * @param {string} id
+ * @param {string} salt    What the new id is for
+ * @returns {string}
+ */
+export function derive_id(id, salt) {
+	const hash = (seed) => {
+		let h1 = 0xdeadbeef ^ seed;
+		let h2 = 0x41c6ce57 ^ seed;
+		for (const character of `${id}|${salt}`) {
+			const code = character.codePointAt(0);
+			h1 = Math.imul(h1 ^ code, 2654435761);
+			h2 = Math.imul(h2 ^ code, 1597334677);
+		}
+		h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+		h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+		return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36).padStart(11, "0");
+	};
+	return (hash(0) + hash(1)).slice(0, 16);
 }
 
 export function parseColor(inColor) {

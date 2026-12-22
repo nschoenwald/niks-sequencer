@@ -3,12 +3,19 @@ import * as lib from "../lib/lib.js";
 import SequenceManager from "./sequence-manager.js";
 import { EffectsUIApp } from "../formapplications/effects-ui/effects-ui-app.js";
 import flagManager from "../utils/flag-manager.js";
-import PasteManager from "./sequencer-paste-manager.js";
+import { PersistentStore, isActorEntry, isMainUser } from "../utils/persistence.js";
 import { SequencerSound, SOUND_STATES, bumpSoundGeometryEpoch } from "../sounds/sequencer-sound.js";
 
 export default class SequencerSoundManager {
 
 	static states = SOUND_STATES;
+
+	static #store;
+
+	/** Created on first use: this module and the persistence layer import each other */
+	static get store() {
+		return (this.#store ??= new PersistentStore({ kind: "sounds", playHandler: SOCKET_HANDLERS.PLAY_SOUND }));
+	}
 
 	static setup() {
 		Hooks.on("createToken", this._documentCreated.bind(this));
@@ -21,19 +28,6 @@ export default class SequencerSoundManager {
 		}
 	}
 
-	static _patchSoundDataForDocument(inDocumentUuid, sounds) {
-		return sounds.map((sound) => {
-			sound[0] = foundry.utils.randomID();
-			const soundData = sound[1];
-			soundData._id = sound[0];
-			if (lib.is_UUID(soundData.source)) {
-				soundData.source = inDocumentUuid;
-			}
-			soundData.sceneId = inDocumentUuid.split(".")[1];
-			return sound;
-		});
-	}
-
 	/**
 	 * Plays the sounds of a given document on creation
 	 *
@@ -41,31 +35,8 @@ export default class SequencerSoundManager {
 	 * @returns {*}
 	 */
 	static async _documentCreated(inDocument) {
-		let sounds = flagManager.getSoundFlags(inDocument);
-		if (inDocument instanceof TokenDocument && inDocument?.actorLink) {
-			let actorSounds = flagManager.getSoundFlags(inDocument?.actor);
-			if (actorSounds.length) {
-				actorSounds = this._patchSoundDataForDocument(
-					inDocument.uuid,
-					actorSounds
-				);
-			}
-			sounds = sounds.concat(actorSounds);
-		}
-		const sourceUuid = PasteManager.consume(inDocument);
-		if (sourceUuid) {
-			const sourceSounds = flagManager.getSoundFlags({ uuid: sourceUuid });
-			if (sourceSounds.length) {
-				const rekeyed = this._patchSoundDataForDocument(inDocument.uuid, sourceSounds);
-				const soundDatas = rekeyed.map(([, data]) => data);
-				flagManager.addFlags(inDocument.uuid, { sounds: soundDatas });
-				for (const soundData of soundDatas) {
-					sequencerSocket.executeForOthers(SOCKET_HANDLERS.PLAY_SOUND, soundData, false);
-				}
-				sounds = sounds.concat(rekeyed);
-			}
-		}
-		if (!sounds?.length) return;
+		const sounds = this.store.collectForCreatedDocument(inDocument);
+		if (!sounds.length) return;
 		return this._playSoundsMap(sounds, inDocument);
 	}
 
@@ -76,55 +47,22 @@ export default class SequencerSoundManager {
 	 */
 	static async initializePersistentSounds() {
 		await this.tearDownPersistentSounds();
-		let docSoundsMap = {};
-		let soundsToRemove = {};
-		let databaseSounds = foundry.utils.deepClone(flagManager.getDatabaseFlags().sounds);
-		for (let [uuid, sounds] of Object.entries(databaseSounds)) {
-			let doc = fromUuidSync(uuid);
-			if (doc instanceof foundry.documents.Actor && doc.prototypeToken.actorLink) {
-				for (let token of doc.getActiveTokens()) {
-					let tokenSounds = foundry.utils.deepClone(sounds);
-					docSoundsMap[token.document.uuid] = tokenSounds.map(([id, sound]) => {
-						if (lib.is_UUID(sound.source)) {
-							sound.source = token.document.uuid;
-						}
-						sound.sceneId = canvas.scene.id;
-						return [id, sound];
-					})
-				}
-			} else if (doc) {
-				if (doc === canvas.scene || doc.parent?.id === canvas.scene.id) {
-					docSoundsMap[uuid] = sounds;
-				}
-			} else {
-				soundsToRemove[uuid] = sounds;
-			}
-		}
-		const promises = Object.entries(docSoundsMap)
-			.map(([uuid, sounds]) => {
-				return this._playSoundsMap(sounds, fromUuidSync(uuid));
-			})
-			.flat();
-		for (let [uuid, sounds] of Object.entries(soundsToRemove)) {
-			flagManager.removeFlags(uuid, {
-				sounds, removeAllSounds: true
-			});
-		}
-		return Promise.all(promises).then(() => {
-			Hooks.callAll("sequencerSoundManagerReady");
-		});
+		const promises = Array.from(this.store.collectForScene(), ([uuid, sounds]) =>
+			this._playSoundsMap(sounds, fromUuidSync(uuid))
+		);
+		await Promise.all(promises);
+		Hooks.callAll("sequencerSoundManagerReady");
 	}
 
 	/**
-	 * Tears down persisting sounds when the scene is unloaded
+	 * Silences every sound on this client when the scene is unloaded. The sounds stay in storage, so persistent ones
+	 * play again the next time the scene is viewed.
 	 */
 	static tearDownPersistentSounds() {
-		return Promise.allSettled(
-			this.sounds.map((sound) => {
-				SequenceManager.RunningSounds.delete(sound._id);
-				return sound.stop();
-			})
-		);
+		for (const sound of this.sounds) {
+			SequenceManager.RunningSounds.delete(sound.id);
+			sound.tearDown();
+		}
 	}
 
 	/**
@@ -146,7 +84,7 @@ export default class SequencerSoundManager {
 						`Sequencer`,
 						`Removed sound from ${inDocument.uuid} as it no longer had a valid source or target`
 					);
-					return flagManager.removeFlags(inDocument.uuid, { sounds: sound });
+					return flagManager.removeFlags(inDocument.uuid, { sounds: sound[0] });
 				}
 				return this._playSound(sound[1], false)
 					.then((result) => {
@@ -185,6 +123,13 @@ export default class SequencerSoundManager {
 	 * @returns {Number} A promise that resolves when the audio file has finished playing.
 	 */
 	static async play(data, push = true) {
+		if (!lib.user_can_do("permissions-sound-create")) {
+			lib.throttled_custom_warning(
+				"Sequencer",
+				"SoundManager | play | Players do not have permissions to play sounds. This can be configured in Sequencer's module settings."
+			);
+			return 0;
+		}
 		if (push)
 			sequencerSocket.executeForOthers(SOCKET_HANDLERS.PLAY_SOUND, data);
 		return this._playSound(data);
@@ -206,7 +151,10 @@ export default class SequencerSoundManager {
 
 		let sequencerSound = SequencerSound.make(data);
 
-		await sequencerSound.load();
+		// Clients that don't play the sound have no use for the file, except for the one that waits for its duration
+		if (sequencerSound.shouldPlaySound || data.creatorUserId === game.user.id) {
+			await sequencerSound.load();
+		}
 
 		SequenceManager.RunningSounds.add(sequencerSound.id, sequencerSound);
 
@@ -218,99 +166,89 @@ export default class SequencerSoundManager {
 		});
 
 		if (data.persist) {
-			let responsibleUser = game.users.getDesignatedUser((user) => user.active);
-			if (responsibleUser === game.user && setFlags) {
+			if (setFlags && isMainUser()) {
 				sequencerSound.addFlags();
 			}
 		}
 
-		return sequencerSound.duration;
+		return (data.persist ? sequencerSound.duration : sequencerSound.totalDuration) || 0;
 	}
 
-	static _validateFilters(inFilter) {
+	/**
+	 * @param {object} inFilter
+	 * @param {object} [options]
+	 * @param {boolean} [options.allowEmpty]    Whether no filter at all stands for everything on the viewed scene
+	 * @returns {object|false} A normalized copy, or false if nothing in the filter narrows down the sounds
+	 * @private
+	 */
+	static _validateFilters(inFilter, { allowEmpty = false } = {}) {
+		if (!inFilter || typeof inFilter !== "object") return false;
+		const filter = { ...inFilter };
 
-		if (inFilter?.sounds) {
-			if (!Array.isArray(inFilter.sounds)) {
-				inFilter.sounds = [inFilter.sounds];
-			}
-			inFilter.sounds = inFilter.sounds.map((sound) => {
+		if (filter.sounds) {
+			filter.sounds = (Array.isArray(filter.sounds) ? filter.sounds : [filter.sounds]).map((sound) => {
 				if (!(typeof sound === "string" || sound instanceof SequencerSound))
 					throw lib.custom_error(
 						"Sequencer",
 						"SoundManager | collections in inFilter.sounds must be of type string or SequencerSound",
 					);
-				if (sound instanceof SequencerSound) return sound.data._id;
-				return sound;
+				return sound instanceof SequencerSound ? sound.id : sound;
 			});
 		}
 
-		if (inFilter?.name && typeof inFilter?.name !== "string")
+		if (filter.name && typeof filter.name !== "string")
 			throw lib.custom_error(
 				"Sequencer",
 				"SoundManager | inFilter.name must be of type string",
 			);
 
-		if (inFilter?.sceneId) {
-			if (typeof inFilter.sceneId !== "string")
+		if (filter.sceneId) {
+			if (typeof filter.sceneId !== "string")
 				throw lib.custom_error(
 					"Sequencer",
 					"SoundManager | inFilter.sceneId must be of type string",
 				);
-			if (!game.scenes.get(inFilter.sceneId))
+			if (!game.scenes.get(filter.sceneId))
 				throw lib.custom_error(
 					"Sequencer",
 					"SoundManager | inFilter.sceneId must be a valid scene id (could not find scene)",
 				);
-		} else {
-			inFilter.sceneId = game.user.viewedScene;
 		}
 
-		if (inFilter?.origin && typeof inFilter?.origin !== "string")
+		if (filter.origin && typeof filter.origin !== "string")
 			throw lib.custom_error(
 				"Sequencer",
 				"SoundManager | inFilter.origin must be of type string",
 			);
 
-		if (
-			!inFilter.sounds &&
-			!inFilter.name &&
-			!inFilter.sceneId &&
-			!inFilter.origin
-		) {
-			return false;
-		}
+		const { sounds, name, sceneId, origin } = filter;
+		if (!sounds && !name && !sceneId && !origin && !(allowEmpty && !Object.keys(filter).length)) return false;
 
-		return foundry.utils.mergeObject(
-			{
-				sounds: null,
-				name: null,
-				sceneId: null,
-				origin: null,
-			},
-			inFilter,
-		);
+		return {
+			sounds: sounds || null,
+			name: name || null,
+			sceneId: sceneId || game.user.viewedScene,
+			origin: origin || null,
+		};
 	}
 
 	static _filterSounds(inFilter) {
-		if (inFilter.name) {
-			inFilter.name = new RegExp(
-				"^" + lib.str_to_search_regex_str(lib.safe_str(inFilter.name)) + "$",
-				"gu",
-			);
-		}
+		const name = inFilter.name
+			? new RegExp("^" + lib.str_to_search_regex_str(lib.safe_str(inFilter.name)) + "$", "u")
+			: null;
 		return this.sounds.filter((sound) => {
 			return (
-				(inFilter.sounds === null || inFilter.sounds.includes(sound.data._id)) &&
-				(inFilter.name === null || (sound.data.name && inFilter.name && sound.data.name.match(inFilter.name)?.length)) &&
-				(inFilter.sceneId === null || (sound.data.sceneId === inFilter.sceneId)) &&
-				(inFilter.origin === null || inFilter.origin === sound.data.origin)
-			)
+				(!inFilter.sounds || inFilter.sounds.includes(sound.data._id)) &&
+				(!name || (sound.data.name && name.test(sound.data.name))) &&
+				(!inFilter.sceneId || sound.data.sceneId === inFilter.sceneId) &&
+				(!inFilter.origin || inFilter.origin === sound.data.origin)
+			);
 		});
 	}
 
 	static getSounds(inFilter = {}) {
-		const filters = this._validateFilters(inFilter);
-		if (!inFilter)
+		const filters = this._validateFilters(inFilter, { allowEmpty: true });
+		if (!filters)
 			throw lib.custom_error(
 				"Sequencer",
 				"SoundManager | getSounds | Incorrect or incomplete parameters provided",
@@ -320,9 +258,14 @@ export default class SequencerSoundManager {
 
 	static endSounds(inFilter, push = true) {
 		const filters = this._validateFilters(inFilter);
+		if (!filters)
+			throw lib.custom_error(
+				"Sequencer",
+				"SoundManager | endSounds | Incorrect or incomplete parameters provided",
+			);
 		const sounds = this._filterSounds(filters);
 		if (!sounds?.length) return;
-		const ids = sounds.map(sound => sound.data._id);
+		const ids = this._getIdsToEnd(sounds);
 		if (push) {
 			sequencerSocket.executeForOthers(SOCKET_HANDLERS.END_SOUNDS, ids);
 		}
@@ -334,88 +277,7 @@ export default class SequencerSoundManager {
 	 * @private
 	 */
 	static _endSounds(inSoundIds) {
-		const actorSoundsToEnd = this.sounds.filter((sound) => {
-			return (
-				sound.context?.actorLink &&
-				inSoundIds.includes(sound.data?.persistOptions?.id)
-			);
-		});
-		const soundsByActorUuid = Object.values(
-			lib.group_by(actorSoundsToEnd, "context.actor.uuid")
-		);
-
-		const regularSoundsToEnd = this.sounds.filter((sound) => {
-			return (
-				inSoundIds.includes(sound.id) ||
-				(!sound.context?.actorLink &&
-					inSoundIds.includes(sound.data?.persistOptions?.id))
-			);
-		});
-		const soundsByContextUuid = Object.values(
-			lib.group_by(regularSoundsToEnd, "context.uuid")
-		);
-
-		soundsByContextUuid.forEach((sounds) => {
-			sounds = sounds.filter(
-				(sound) => sound.data.persist && !sound.data.temporary
-			);
-			if (!sounds.length) return;
-			const soundData = sounds.map((sound) => sound.data);
-			flagManager.removeFlags(
-				sounds[0].context.uuid,
-				{ sounds: soundData, removeAllSounds: !inSoundIds }
-			);
-		});
-
-		soundsByActorUuid.forEach((sounds) => {
-			sounds = sounds.filter(
-				(sound) => sound.data.persist && !sound.data.temporary
-			);
-			if (!sounds.length) return;
-
-			const soundContext = sounds[0].context;
-			const soundData = sounds.map((sound) => sound.data);
-
-			if (
-				!(
-					soundContext instanceof TokenDocument &&
-					soundContext.actorLink &&
-					soundContext.actor?.prototypeToken?.actorLink
-				)
-			) {
-				return;
-			}
-
-			const persistentSoundData = soundData.filter(
-				(data) => lib.is_UUID(data?.source) && data?.persistOptions?.persistTokenPrototype
-			);
-			if (!persistentSoundData.length) return;
-
-			const actorSounds = flagManager.getSoundFlags(soundContext.actor);
-			const applicableActorSounds = actorSounds
-				.filter((sound) => {
-					return (
-						lib.is_UUID(sound[1]?.source) &&
-						sound[1]?.persistOptions?.persistTokenPrototype &&
-						persistentSoundData.some(
-							(persistentSound) =>
-								persistentSound.persistOptions.id ===
-								sound[1]?.persistOptions?.id
-						)
-					);
-				})
-				.map((e) => e[0]);
-
-			flagManager.removeFlags(
-				soundContext.actor.uuid,
-				{ sounds: applicableActorSounds, removeAllSounds: !inSoundIds }
-			);
-		});
-
-		const soundsToEnd = soundsByContextUuid
-			.concat(soundsByActorUuid)
-			.deepFlatten();
-
+		const soundsToEnd = this.store.removeEnded(this.sounds, inSoundIds);
 		return Promise.allSettled(
 			soundsToEnd.map((sound) => this._removeSound(sound))
 		);
@@ -447,13 +309,32 @@ export default class SequencerSoundManager {
 		);
 	}
 
+	/**
+	 * Ends every persistent sound attached to the given document
+	 *
+	 * @param {string} inUUID
+	 */
+	static sourceDeleted(inUUID) {
+		if (isMainUser() && flagManager.getDatabaseFlags().sounds[inUUID]) this.store.removeAll(inUUID);
+		this.sounds
+			.filter((sound) => sound.data.persist && sound.data.attachTo?.active && sound.data.source === inUUID)
+			.forEach((sound) => this._removeSound(sound));
+	}
+
 	static _removeSound(sound) {
 		SequenceManager.RunningSounds.delete(sound.id);
 		return sound.stop();
 	}
 
+	/** Sounds that play on every token of an actor end by the id they share */
+	static _getIdsToEnd(sounds) {
+		return lib.make_array_unique(sounds.map((sound) =>
+			isActorEntry(sound.data) ? sound.data.persistOptions.id ?? sound.id : sound.id
+		));
+	}
+
 	static endAllSounds(push = true) {
-		const ids = SequenceManager.RunningSounds.keys();
+		const ids = this._getIdsToEnd(this.sounds);
 		if (push) {
 			sequencerSocket.executeForOthers(SOCKET_HANDLERS.END_SOUNDS, ids);
 		}

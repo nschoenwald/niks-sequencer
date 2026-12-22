@@ -1367,8 +1367,7 @@ export function validateLoopingAnimation(inTarget, inPropertyName, inOptions) {
     ease: inOptions?.ease ?? "linear",
     looping: true,
     loops: inOptions?.loops,
-    indefinite:
-      inOptions?.loops === undefined || !lib.is_real_number(inOptions?.loops),
+    indefinite: !inOptions?.loops,
     pingPong: inOptions?.pingPong ?? false,
     gridUnits: inOptions?.gridUnits ?? false,
     absolute: inOptions?.absolute ?? false,

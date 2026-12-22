@@ -8,249 +8,21 @@ import SequencerEffectManager from "../modules/sequencer-effect-manager.js";
 import { SequencerFileBase } from "../modules/sequencer-file.js";
 import { sequencerSocket, SOCKET_HANDLERS } from "../sockets.js";
 import flagManager from "../utils/flag-manager.js";
+import { storedDocumentUuid, toStoredData } from "../utils/persistence.js";
+import { hooksManager, SyncGroups } from "./effect-hooks.js";
+import { isAttachedPlaceableVisible } from "./effect-levels.js";
+import { AnimatedEffect } from "./mixins/animations.js";
+import { LevelAwareEffect } from "./mixins/visibility.js";
+import { VoidingEffect } from "./mixins/void-proxy.js";
+import { WallAwareEffect } from "./mixins/walls.js";
+import { setupMasks } from "./effect-masks.js";
 import { SequencerAboveUILayer } from "./effects-layer.js";
 import { SequencerSpriteManager } from "./sequencer-sprite-manager.js";
 import CrosshairsPlaceable from "../modules/sequencer-crosshair/CrosshairsPlaceable.js";
 import PluginsManager from "../utils/plugins-manager.js";
-import { is_real_number } from "../lib/lib.js";
 import RenderOptimizations from "../lib/render-optimizations.js";
 
-const hooksManager = {
-	/** @type {Map<string, {global: Map<string, Function[]>, byDoc: Map<string, Map<string, Function[]>>}>} */
-	_byHook: new Map(),
-	_hooksRegistered: new Set(),
-	/** Which (hook, document) pairs each effect registered, so removeHooks doesn't scan every document */
-	_effectDocs: new Map(),
-
-	/**
-	 * @param {string} effectUuid
-	 * @param {string} hookName
-	 * @param {Function} callable
-	 * @param {object} [options]
-	 * @param {CanvasEffect} [options.effect]
-	 * @param {boolean} [options.callNow]
-	 * @param {string} [options.documentUuid]  Only call this for hook calls whose first argument is this document
-	 *                                          (or a placeable of it). Document hooks fire for every document of
-	 *                                          a type (refreshToken every frame while tokens move), and every
-	 *                                          effect's callbacks used to run and compare the document themselves.
-	 */
-	addHook(effectUuid, hookName, callable, { effect = null, callNow = false, documentUuid = null } = {}) {
-		if (!this._hooksRegistered.has(hookName)) {
-			lib.debug("registering hook for: " + hookName);
-			this._hooksRegistered.add(hookName);
-			Hooks.on(hookName, (...args) => {
-				this._hookCalled(hookName, ...args);
-			});
-		}
-
-		let perHook = this._byHook.get(hookName);
-		if (!perHook) {
-			perHook = { global: new Map(), byDoc: new Map() };
-			this._byHook.set(hookName, perHook);
-		}
-		let byEffect = perHook.global;
-		if (documentUuid) {
-			byEffect = perHook.byDoc.get(documentUuid);
-			if (!byEffect) {
-				byEffect = new Map();
-				perHook.byDoc.set(documentUuid, byEffect);
-			}
-			let docs = this._effectDocs.get(effectUuid);
-			if (!docs) {
-				docs = [];
-				this._effectDocs.set(effectUuid, docs);
-			}
-			docs.push([hookName, documentUuid]);
-		}
-		let callbacks = byEffect.get(effectUuid);
-		if (!callbacks) {
-			callbacks = [];
-			byEffect.set(effectUuid, callbacks);
-		}
-		callbacks.push(callable);
-
-		if (callNow) {
-			if (effect?._setTimeout) effect._setTimeout(callable, 20);
-			else setTimeout(callable, 20);
-		}
-	},
-
-	_hookCalled(hookName, ...args) {
-		const perHook = this._byHook.get(hookName);
-		if (!perHook) return;
-		this._callAll(hookName, perHook.global, args);
-		if (perHook.byDoc.size) {
-			const first = args[0];
-			const documentUuid = first?.document?.uuid ?? first?.uuid;
-			const byEffect = documentUuid && perHook.byDoc.get(documentUuid);
-			if (byEffect) this._callAll(hookName, byEffect, args);
-		}
-	},
-
-	_callAll(hookName, byEffect, args) {
-		for (const callbacks of byEffect.values()) {
-			for (let i = 0; i < callbacks.length; i++) {
-				try {
-					callbacks[i](...args);
-				} catch (err) {
-					console.error(`Sequencer | hook handler for "${hookName}" threw:`, err);
-				}
-			}
-		}
-	},
-
-	removeHooks(effectUuid) {
-		for (const perHook of this._byHook.values()) {
-			perHook.global.delete(effectUuid);
-		}
-		const docs = this._effectDocs.get(effectUuid);
-		if (!docs) return;
-		this._effectDocs.delete(effectUuid);
-		for (const [hookName, documentUuid] of docs) {
-			const byDoc = this._byHook.get(hookName)?.byDoc;
-			const byEffect = byDoc?.get(documentUuid);
-			if (!byEffect) continue;
-			byEffect.delete(effectUuid);
-			if (!byEffect.size) byDoc.delete(documentUuid);
-		}
-	},
-};
-
-const SyncGroups = {
-	times: new Map(),
-	effectIds: new Map(),
-
-	get(effect) {
-		const fullName = effect.data.sceneId + "-" + effect.data.syncGroup;
-		const effectIds = new Set(this.effectIds.get(fullName));
-		if (effectIds && !effectIds.has(effect.id)) {
-			effectIds.add(effect.id);
-			this.effectIds.set(fullName, Array.from(effectIds));
-		}
-		return this.times.get(fullName);
-	},
-
-	set(effect) {
-		const fullName = effect.data.sceneId + "-" + effect.data.syncGroup;
-		this.times.set(fullName, effect.data.creationTimestamp);
-		this.effectIds.set(fullName, [effect.id]);
-	},
-
-	remove(effect) {
-		const fullName = effect.data.sceneId + "-" + effect.data.syncGroup;
-		const effectIds = new Set(this.effectIds.get(fullName));
-		effectIds.delete(effect.id);
-		if (effectIds.size) {
-			this.effectIds.set(fullName, Array.from(effectIds));
-		} else {
-			this.effectIds.delete(fullName);
-			this.times.delete(fullName);
-		}
-	}
-};
-
-/**
- * Whether the document shows on the viewed level, including via
- * cross-visibility. Foundry's `Token.includedInLevel` already follows
- * cross-visibility, but the generic `CanvasDocument.includedInLevel`
- * used by Region, Tile, Drawing, etc. does not, so we walk the viewed
- * level's `visibility.levels` against the document's level set ourselves.
- *
- * @param {foundry.abstract.Document|null|undefined} doc
- * @param {foundry.documents.Level|null|undefined} viewedLevel
- * @returns {boolean}
- */
-function isDocOnViewedLevel(doc, viewedLevel) {
-	if (!doc || !viewedLevel) return false;
-	if (doc.includedInLevel?.(viewedLevel.id) === true) return true;
-	const cross = viewedLevel.visibility?.levels;
-	if (!cross?.size) return false;
-	if (doc.levels?.size) {
-		for (const id of doc.levels) {
-			if (cross.has(id)) return true;
-		}
-	} else if (typeof doc.level === "string") {
-		if (cross.has(doc.level)) return true;
-	}
-	return false;
-}
-
-/**
- * Whether an attached effect's source/target placeable should let the
- * effect render. Only Tokens are gated on visibility, since their
- * `isVisible` reflects per-perception culling and line of sight; other
- * placeables (Region, Tile, Drawing, Note) have `isVisible` getters
- * that return false for permission and layer-state reasons unrelated
- * to whether the placeable is rendered.
- *
- * @param {foundry.canvas.placeables.PlaceableObject|null|undefined} placeable
- * @returns {boolean}
- */
-function isAttachedPlaceableVisible(placeable) {
-	if (!placeable) return false;
-	const Token = foundry.canvas.placeables.Token;
-	if (!(placeable instanceof Token)) return true;
-	return placeable.isVisible !== false;
-}
-
-/**
- * Whether the given scene position is hidden from the viewed level by a
- * `defineSurface` Region with `culling: true`. Mirrors what Foundry's
- * `Token#testCulled` does, generalised to an arbitrary `(x, y)` and
- * elevation range.
- *
- * @param {foundry.documents.Scene} scene
- * @param {foundry.documents.Level} viewedLevel
- * @param {number} x
- * @param {number} y
- * @param {number} zMin
- * @param {number} zMax
- * @returns {boolean}
- */
-function isPositionCulled(scene, viewedLevel, x, y, zMin, zMax) {
-	const { bottom, top } = viewedLevel.elevation;
-	let lo, hi;
-	if (zMax < bottom) {
-		lo = Math.nextUp(zMax);
-		hi = bottom;
-	} else if (zMin >= top) {
-		lo = top;
-		hi = zMin;
-	} else {
-		return false;
-	}
-	const probe = { x, y };
-	for (const surface of scene.getSurfaces({ culling: true, level: viewedLevel })) {
-		if (surface.elevation > hi) break;
-		if (surface.elevation < lo) continue;
-		if (surface.region.polygonTree.testPoint(probe)) return true;
-	}
-	return false;
-}
-
-/**
- * Does an effect's vertical extent `[a0, a1]` overlap a Level's
- * elevation range `[b0, b1]`? Bottoms always count as part of their
- * interval. The effect's top counts when `aTopInclusive` is set,
- * matching Foundry Region `elevation.topInclusive`. The level's top is
- * never inclusive: adjacent levels share that boundary, and it belongs
- * to the upper level.
- *
- * @returns {boolean}
- */
-function intervalsOverlap(a0, a1, b0, b1, aTopInclusive = false) {
-	const aIsRange = a0 < a1;
-	const bIsRange = b0 < b1;
-	const lo = Math.max(a0, b0);
-	const hi = Math.min(a1, b1);
-	if (lo > hi) return false;
-	if (lo < hi) return true;
-	if (bIsRange && (hi === b1)) return false;
-	if (aIsRange && (hi === a1)) return aTopInclusive;
-	return true;
-}
-
-export default class CanvasEffect extends PIXI.Container {
+export default class CanvasEffect extends AnimatedEffect(WallAwareEffect(LevelAwareEffect(VoidingEffect(PIXI.Container)))) {
 	#elevation = 0;
 	#sort = 0;
 	#sortLayer = 800
@@ -608,6 +380,17 @@ export default class CanvasEffect extends PIXI.Container {
 			) &&
 			!this.data.users.includes(game.userId)
 		);
+	}
+
+	/**
+	 * How opaque this effect is for this user, which is less for effects that are shown to others
+	 *
+	 * @returns {number}
+	 */
+	get _userAlpha() {
+		return this.shouldShowFadedVersion
+			? game.settings.get(CONSTANTS.MODULE_NAME, "user-effect-opacity") / 100
+			: 1.0;
 	}
 
 	set effectAlpha(value) {
@@ -1199,7 +982,7 @@ export default class CanvasEffect extends PIXI.Container {
 			this._resolve = resolve;
 			Hooks.callAll("createSequencerEffect", this);
 			lib.debug(`Playing effect:`, this.data);
-			this._initialize();
+			void this._initialize();
 		});
 
 		return {
@@ -1255,21 +1038,16 @@ export default class CanvasEffect extends PIXI.Container {
 		}
 
 		if (this.data.persist) {
-			const originalSourceUUID =
-				lib.is_UUID(this.data.source) && this.data.attachTo
-					? this.data.source
-					: "Scene." + this.data.sceneId;
+			const oldUuid = storedDocumentUuid(this.data);
+			// An actor's effect that gets another source is only taken off this token
+			if (newData.source !== this.data.source) delete newData.persistOptions?.storedAs;
+			const newUuid = storedDocumentUuid(newData);
 
-			const newSourceUUID =
-				lib.is_UUID(newData.source) && newData.attachTo
-					? newData.source
-					: "Scene." + newData.sceneId;
-
-			if (originalSourceUUID !== newSourceUUID) {
-				flagManager.removeFlags(originalSourceUUID, { effects: newData });
+			if (oldUuid !== newUuid && !this.data.persistOptions?.storedAs) {
+				flagManager.removeFlags(oldUuid, { effects: this.data._id });
 			}
 
-			flagManager.addFlags(newSourceUUID, { effects: newData });
+			flagManager.addFlags(newUuid, { effects: toStoredData(newData) });
 		}
 
 		lib.debug(`Updated effect with ID ${this.id}`);
@@ -1325,15 +1103,11 @@ export default class CanvasEffect extends PIXI.Container {
 		}
 
 		if (this.data.persist) {
-			const originalSourceUUID =
-				lib.is_UUID(this.data.source) && this.data.attachTo
-					? this.data.source
-					: "Scene." + this.data.sceneId;
 			const newData = foundry.utils.deepClone(this.data);
 			newData.animations = (newData.animations ?? []).concat(
 				foundry.utils.deepClone(animationsToAdd)
 			);
-			flagManager.addFlags(originalSourceUUID, { effects: newData });
+			flagManager.addFlags(storedDocumentUuid(newData), { effects: toStoredData(newData) });
 		}
 
 		return sequencerSocket.executeForEveryone(
@@ -1426,8 +1200,15 @@ export default class CanvasEffect extends PIXI.Container {
 			if (!isCurrent(sprite)) return settle();
 			this.ready = true;
 		} catch (err) {
+			const failed = isCurrent();
 			settle();
-			throw err;
+			// It ended or was updated in the meantime, so what this was working on no longer exists
+			if (!failed) return lib.debug_error(`Effect ${this.id} was replaced or ended while it was being set up`, err);
+			console.error("Sequencer | An effect could not be shown", this.data.file, err);
+			// Persistent effects stay stored, and are tried again the next time the scene is shown
+			// If this failed right away, the effect manager has yet to add the effect it should remove
+			await null;
+			await SequencerEffectManager._removeEffect(this);
 		}
 	}
 
@@ -1719,193 +1500,6 @@ export default class CanvasEffect extends PIXI.Container {
 	/* -------------------------------------------------------------- */
 	/*  Region "punch-through" (voidMesh proxy)                       */
 	/* -------------------------------------------------------------- */
-
-	/**
-	 * Register an ERASE-blend proxy container in the interface group so
-	 * this effect visually punches through region highlights that draw
-	 * above the primary canvas group.
-	 *
-	 * The proxy itself has no geometry. Its `render` callback reaches back
-	 * into this effect's sub-tree and re-renders every visible mesh/graphic/
-	 * text element with BLEND_MODES.ERASE. InterfaceCanvasGroup has a
-	 * VoidFilter that isolates its framebuffer, so the erase is constrained
-	 * to interface-group pixels only.
-	 *
-	 * @private
-	 */
-	_registerVoidProxy() {
-		if (this._voidProxy || !canvas?.interface) return;
-		const proxy = new PIXI.Container();
-		// No local geometry; skip transform work.
-		proxy.updateTransform = () => {};
-		// Render last within the interface group, above RegionLayer.
-		proxy.zIndex = 1000;
-		proxy.__sequencerOwner = this;
-		proxy.render = (renderer) => this._renderAsVoid(renderer);
-		canvas.interface.addChild(proxy);
-		this._voidProxy = proxy;
-	}
-
-	/**
-	 * Root render hook for the voidMesh proxy. Guards and dispatches
-	 * to the subtree-walking renderer. Silent failure on error (the
-	 * effect still renders in its primary layer).
-	 *
-	 * @param {PIXI.Renderer} renderer
-	 * @private
-	 */
-	_renderAsVoid(renderer) {
-		if (this._destroyed || this._isEnding) return;
-		if (!this.renderable || !this.visible || this.worldAlpha <= 0) return;
-		if (!CanvasEffect._sceneHasActiveRegionHighlights()) return;
-		if (RenderOptimizations.enabled && this._isOutsideRenderTarget(renderer)) return;
-		try {
-			this._renderSubtreeAsVoid(renderer, this, null);
-		} catch (err) {
-			if (CONFIG.debug?.sequencer) {
-				console.warn("Sequencer | voidProxy render error", err);
-			}
-		}
-	}
-
-	static _sceneHasActiveRegionHighlights() {
-		const layer = canvas?.regions;
-		if (!layer) return false;
-		const placeables = layer.placeables;
-		if (!placeables?.length) return false;
-		for (let i = 0; i < placeables.length; i++) {
-			const region = placeables[i];
-			if (region?.visible && region?.renderable) return true;
-		}
-		return false;
-	}
-
-	_renderSubtreeAsVoid(renderer, displayObject, outerFilter) {
-		if (!displayObject) return;
-		if (!displayObject.renderable || !displayObject.visible) return;
-		if ((displayObject.worldAlpha ?? 1) <= 0) return;
-
-		const filters = displayObject.filters;
-		const mask = displayObject._mask;
-
-		let enabledFilters = null;
-		if (filters?.length) {
-			let anyDisabled = false;
-			for (let i = 0; i < filters.length; i++) {
-				if (!filters[i].enabled) { anyDisabled = true; break; }
-			}
-			if (anyDisabled) {
-				const scratch = this._voidEnabledFilters ??= [];
-				scratch.length = 0;
-				for (let i = 0; i < filters.length; i++) {
-					if (filters[i].enabled) scratch.push(filters[i]);
-				}
-				if (scratch.length) enabledFilters = scratch.slice();
-			} else {
-				enabledFilters = filters;
-			}
-		}
-
-		const hasFilter = !!enabledFilters && enabledFilters.length > 0;
-		const hasMask = !!mask && (!mask.isMaskData
-			|| (mask.enabled && (mask.autoDetect || mask.type !== PIXI.MASK_TYPES.NONE)));
-		const flush = hasFilter || hasMask;
-
-		let pushedFilter = null;
-		let priorFilterBlend;
-		let priorBlurXBlend;
-		let promoted = false;
-		let nextOuterFilter = outerFilter;
-
-		if (flush) renderer.batch.flush();
-		if (hasFilter) {
-			renderer.filter.push(displayObject, enabledFilters);
-			const installed = renderer.filter.defaultFilterStack?.at?.(-1);
-			const installedFilters = installed?.filters ?? enabledFilters;
-			pushedFilter = installedFilters[installedFilters.length - 1];
-			if (!outerFilter && pushedFilter) {
-				priorFilterBlend = pushedFilter.blendMode;
-				pushedFilter.blendMode = PIXI.BLEND_MODES.ERASE;
-				// BlurFilter's blendMode only reaches its Y pass, and a
-				// horizontal-only blur draws through the X pass alone.
-				if (pushedFilter instanceof PIXI.BlurFilter) {
-					priorBlurXBlend = pushedFilter.blurXFilter.blendMode;
-					pushedFilter.blurXFilter.blendMode = PIXI.BLEND_MODES.ERASE;
-				}
-				promoted = true;
-				nextOuterFilter = pushedFilter;
-			}
-		}
-		if (hasMask) renderer.mask.push(displayObject, mask);
-
-		const isMeshLike = typeof displayObject._render === "function"
-			&& (displayObject.isSprite === true
-				|| displayObject instanceof PIXI.Mesh
-				|| displayObject instanceof PIXI.Graphics
-				|| displayObject instanceof PIXI.Text);
-
-		const shouldBlendLeaf = isMeshLike && !nextOuterFilter;
-		let originalLeafBlend;
-		if (shouldBlendLeaf) {
-			originalLeafBlend = displayObject.blendMode;
-			displayObject.blendMode = PIXI.BLEND_MODES.ERASE;
-		}
-
-		try {
-			if (isMeshLike) {
-				if (displayObject.cullable && typeof displayObject._renderWithCulling === "function") {
-					displayObject._renderWithCulling(renderer);
-				} else {
-					displayObject._render(renderer);
-				}
-			}
-
-			const children = displayObject.children;
-			if (children?.length) {
-				for (let i = 0, n = children.length; i < n; i++) {
-					this._renderSubtreeAsVoid(renderer, children[i], nextOuterFilter);
-				}
-			}
-		} finally {
-			if (shouldBlendLeaf) displayObject.blendMode = originalLeafBlend;
-			if (flush) {
-				try { renderer.batch.flush(); } catch (_) { /* best-effort */ }
-			}
-			if (hasMask) {
-				try { renderer.mask.pop(displayObject); } catch (_) { /* best-effort */ }
-			}
-			if (hasFilter) {
-				try { renderer.filter.pop(); } catch (_) { /* best-effort */ }
-			}
-			// The filter composites during pop, so its ERASE blend has to
-			// outlive the pop.
-			if (promoted && pushedFilter) {
-				pushedFilter.blendMode = priorFilterBlend;
-				if (priorBlurXBlend !== undefined) {
-					pushedFilter.blurXFilter.blendMode = priorBlurXBlend;
-				}
-			}
-		}
-	}
-
-	/**
-	 * Remove and destroy the voidMesh proxy if one was registered.
-	 *
-	 * @private
-	 */
-	_teardownVoidProxy() {
-		const proxy = this._voidProxy;
-		if (!proxy) return;
-		this._voidProxy = null;
-		try {
-			if (proxy.parent) proxy.parent.removeChild(proxy);
-			proxy.destroy({ children: false });
-		} catch (err) {
-			if (CONFIG.debug?.sequencer) {
-				console.warn("Sequencer | voidProxy teardown error", err);
-			}
-		}
-	}
 
 	get startTimeMs() {
 		return this._startTime * 1000;
@@ -2421,7 +2015,7 @@ export default class CanvasEffect extends PIXI.Container {
 
 		// only set filter and fade effects when a faded version should actually be shown
 		if (this.shouldShowFadedVersion) {
-			this.alpha = game.settings.get(CONSTANTS.MODULE_NAME, "user-effect-opacity") / 100;
+			this.alpha = this._userAlpha;
 			// A `new PIXI.ColorMatrixFilter({ saturation: -1 })` used to be added here. PIXI's constructor takes no
 			// options, so it was an identity matrix that cost a full filter pass every frame without changing anything.
 		}
@@ -2441,128 +2035,6 @@ export default class CanvasEffect extends PIXI.Container {
 			this.spriteContainer.addChild(graphic);
 			this.shapes[shape?.name ?? "shape-" + foundry.utils.randomID()] = graphic;
 		}
-	}
-
-	/**
-	 * Single place to write to this.renderable. Other code paths set their
-	 * gate slot (e.g. _baseRenderable) and call this; don't bypass.
-	 *
-	 * @private
-	 */
-	_recomputeRenderable() {
-		if (this._initializing) {
-			this.renderable = false;
-			return;
-		}
-		const base = this._baseRenderable ?? this.shouldPlayVisible;
-		const paused = this._pauseRenderable !== false;
-		this.renderable = base && paused && this._isOnViewedLevel();
-	}
-
-	/**
-	 * Whether this effect is visible on the currently viewed scene level.
-	 * Always true on Foundry v13, and on `.screenSpace()`,
-	 * `.screenSpaceAboveUI()`, and `.aboveInterface()` effects.
-	 *
-	 * @returns {boolean}
-	 * @private
-	 */
-	_isOnViewedLevel() {
-		if (!CONSTANTS.IS_V14) return true;
-		const currentLevel = canvas?.level;
-		if (!currentLevel) return true;
-		if (this.data.screenSpace || this.data.screenSpaceAboveUI || this.data.aboveInterface) {
-			return true;
-		}
-
-		const crossLevels = currentLevel.visibility?.levels;
-		const sceneLevels = canvas.scene?.levels;
-
-		if (this.data.levels?.length) {
-			for (const entry of this.data.levels) {
-				let id = entry;
-				if (sceneLevels && !sceneLevels.get(id)) {
-					id = sceneLevels.getName?.(entry)?.id ?? entry;
-				}
-				if (id === currentLevel.id) return true;
-				if (crossLevels?.has(id)) return true;
-			}
-			return false;
-		}
-
-		// An explicit `.elevation()` range or `absolute` wins over
-		// the source's level membership.
-		const hasExplicitSpatial = !!this.data.elevation
-			&& (typeof this.data.elevation.top === "number" || this.data.elevation.absolute === true);
-		const sourceAttached = !hasExplicitSpatial && this.data.attachTo?.active
-			&& typeof this.sourceDocument?.viewed === "boolean";
-		const targetAttached = !hasExplicitSpatial
-			&& (this.data.stretchTo?.attachTo || this.data.rotateTowards?.attachTo)
-			&& typeof this.targetDocument?.viewed === "boolean";
-		if (sourceAttached || targetAttached) {
-			if (sourceAttached && isDocOnViewedLevel(this.sourceDocument, currentLevel)) return true;
-			if (targetAttached && isDocOnViewedLevel(this.targetDocument, currentLevel)) return true;
-			return false;
-		}
-
-		if (sceneLevels?.size === 1 && sceneLevels.has(foundry.documents.BaseScene.metadata.defaultLevelId)) {
-			return true;
-		}
-
-		const [zMin, zMax, topInclusive] = this._getEffectiveVerticalExtent();
-		const viewed = currentLevel.elevation;
-		let levelMatch = intervalsOverlap(zMin, zMax, viewed.bottom, viewed.top, topInclusive);
-		if (!levelMatch && crossLevels?.size) {
-			const allLevels = canvas.scene?.levels;
-			for (const otherId of crossLevels) {
-				const other = allLevels?.get(otherId)?.elevation;
-				if (!other) continue;
-				if (intervalsOverlap(zMin, zMax, other.bottom, other.top, topInclusive)) {
-					levelMatch = true;
-					break;
-				}
-			}
-		}
-		if (!levelMatch) return false;
-
-		// Hide an unattached effect the same way Foundry hides tokens through its culling system
-		const pos = this.sourcePosition;
-		if (!pos || !canvas.scene) return true;
-		return !isPositionCulled(canvas.scene, currentLevel, pos.x, pos.y, zMin, zMax);
-	}
-
-	/**
-	 * The effect's vertical `[zMin, zMax, topInclusive]` in scene elevation
-	 * units. Pinned by an explicit `.elevation()`; otherwise inherits the
-	 * source/target's extent (Token depth, Region elevation range and its
-	 * `topInclusive` flag).
-	 *
-	 * @returns {[number, number, boolean]}
-	 * @private
-	 */
-	_getEffectiveVerticalExtent() {
-		const out = this._verticalExtent;
-		if (this.data.elevation) {
-			out[0] = (typeof this.elevationBottom === "number") ? this.elevationBottom : this.elevation;
-			out[1] = (typeof this.elevationTop === "number") ? this.elevationTop : out[0];
-			out[2] = !!this.data.elevation.topInclusive;
-			return out;
-		}
-
-		const sourceExtent = canvaslib.get_object_vertical_extent(this.sourceDocument);
-		const targetExtent = canvaslib.get_object_vertical_extent(this.targetDocument);
-
-		if (sourceExtent && targetExtent) {
-			out[0] = Math.min(sourceExtent[0], targetExtent[0]);
-			out[1] = Math.max(sourceExtent[1], targetExtent[1]);
-			out[2] = !!(sourceExtent[1] >= targetExtent[1] ? sourceExtent[2] : false)
-				|| !!(targetExtent[1] >= sourceExtent[1] ? targetExtent[2] : false);
-			return out;
-		}
-		if (sourceExtent) { out[0] = sourceExtent[0]; out[1] = sourceExtent[1]; out[2] = !!sourceExtent[2]; return out; }
-		if (targetExtent) { out[0] = targetExtent[0]; out[1] = targetExtent[1]; out[2] = !!targetExtent[2]; return out; }
-		out[0] = this.elevation; out[1] = this.elevation; out[2] = false;
-		return out;
 	}
 
 	updateElevation() {
@@ -2682,345 +2154,8 @@ export default class CanvasEffect extends PIXI.Container {
 		}
 	}
 
-	async _setupMasks() {
-		const maskShapes = this.data.shapes.filter((shape) => shape.isMask);
-
-		if (!this.data?.masks?.length && !maskShapes.length && !this.data?.constrainedByWalls) return;
-
-		const maskFilter = MaskFilter.create();
-
-		if (this.data.constrainedByWalls) {
-			this._setupWallMask(maskFilter);
-		}
-
-		for (const entry of this.data.masks) {
-			if (entry && typeof entry === "object" && entry.__shape) {
-				const rawShape = canvaslib.deserializeShape(entry.__shape);
-				if (!rawShape) continue;
-				const graphics = new PIXI.LegacyGraphics().beginFill().drawShape(rawShape).endFill();
-				graphics.cullable = true;
-				graphics.custom = true;
-				graphics.renderable = false;
-				graphics.uuid = "__rawShape-" + foundry.utils.randomID();
-				canvas.stage.addChild(graphics);
-				this._stageMasks.push(graphics);
-				maskFilter.masks.push(graphics);
-				continue;
-			}
-
-			const uuid = entry;
-			const documentObj = fromUuidSync(uuid);
-
-			if (!documentObj || documentObj.parent.id !== this.data.sceneId) continue;
-
-			const obj = documentObj.object;
-			const docName = documentObj.documentName;
-
-			let shape = obj?.mesh;
-			let shapeToAdd = shape;
-
-			if (docName === "Region") {
-
-				// documentObj.polygons works without the placeable; negative
-				// polygons (ring inner disc, etc.) become holes.
-				shape = new PIXI.LegacyGraphics()
-
-				for (let polygon of documentObj.polygons) {
-					if (polygon.isPositive) {
-						shape.beginFill();
-					} else {
-						shape.beginHole();
-					}
-					shape.drawShape(polygon);
-					if (polygon.isPositive) {
-						shape.endFill();
-					} else {
-						shape.endHole();
-					}
-				}
-
-				shapeToAdd = shape;
-
-				shapeToAdd.cullable = true;
-				shapeToAdd.custom = true;
-				shapeToAdd.renderable = false;
-				shapeToAdd.uuid = uuid;
-				canvas.stage.addChild(shapeToAdd);
-				this._stageMasks.push(shapeToAdd);
-
-			} else if (docName === "Token" || docName === "Tile") {
-				let currentMesh = obj?.mesh ?? null;
-				if (currentMesh) maskFilter.masks.push(currentMesh);
-				hooksManager.addHook(this.uuid, "draw" + docName, (placeable) => {
-					if (placeable.document !== documentObj) return;
-					const newMesh = placeable.mesh;
-					if (!newMesh || newMesh === currentMesh) return;
-					const staleIndex = currentMesh ? maskFilter.masks.indexOf(currentMesh) : -1;
-					if (staleIndex === -1) {
-						maskFilter.masks.push(newMesh);
-					} else {
-						maskFilter.masks[staleIndex] = newMesh;
-					}
-					currentMesh = newMesh;
-				}, { documentUuid: documentObj.uuid });
-				continue;
-			} else if (docName === "MeasuredTemplate" || docName === "Drawing") {
-				// MeasuredTemplates are always instantiated; off-level
-				// Drawings fall back to doc-shape construction.
-				if (obj) {
-					shape = obj?.shape?.geometry?.graphicsData?.[0]?.shape ?? obj?.shape;
-				} else if (docName === "Drawing") {
-					shape = canvaslib.create_drawing_mask_shape(documentObj);
-				} else {
-					continue;
-				}
-				if (!shape) continue;
-
-				shape = PluginsManager.masking({
-					effect: this,
-					doc: documentObj,
-					obj,
-					shape
-				});
-
-				shapeToAdd = new PIXI.LegacyGraphics()
-					.beginFill()
-					.drawShape(shape)
-					.endFill();
-
-				if (docName === "MeasuredTemplate") {
-					shapeToAdd.position.set(documentObj.x, documentObj.y);
-				} else {
-					const {
-						x,
-						y,
-						shape: { width, height },
-						rotation,
-					} = documentObj;
-					shapeToAdd.pivot.set(width / 2, height / 2);
-					shapeToAdd.position.set(x + width / 2, y + height / 2);
-					shapeToAdd.angle = rotation;
-				}
-				shapeToAdd.cullable = true;
-				shapeToAdd.custom = true;
-				shapeToAdd.renderable = false;
-				shapeToAdd.uuid = uuid;
-				canvas.stage.addChild(shapeToAdd);
-				this._stageMasks.push(shapeToAdd);
-			} else {
-				continue;
-			}
-			shapeToAdd.obj = obj;
-
-			const updateMethod = (doc) => {
-				if (doc !== documentObj) return;
-				const mask = maskFilter.masks.find((shape) => shape.uuid === uuid);
-				if (!mask) return;
-				if (!mask.custom) return;
-				mask.clear();
-				if (docName === "Region") {
-					for (let polygon of documentObj.polygons) {
-						if (polygon.isPositive) {
-							mask.beginFill();
-						} else {
-							mask.beginHole();
-						}
-						mask.drawShape(polygon);
-						if (polygon.isPositive) {
-							mask.endFill();
-						} else {
-							mask.endHole();
-						}
-					}
-				} else if (docName === "MeasuredTemplate") {
-					mask.position.set(documentObj.x, documentObj.y);
-					let maskObj = documentObj.object;
-					shape = maskObj?.shape?.geometry?.graphicsData?.[0]?.shape ?? maskObj?.shape;
-					shape = PluginsManager.masking({
-						effect: this,
-						doc: documentObj,
-						obj: maskObj,
-						shape
-					});
-					mask.beginFill().drawShape(shape).endFill();
-				} else if (docName === "Drawing") {
-					const {
-						x,
-						y,
-						shape: { width, height },
-						rotation,
-					} = documentObj;
-					mask.pivot.set(width / 2, height / 2);
-					mask.position.set(x + width / 2, y + height / 2);
-					mask.angle = rotation;
-					let updatedShape;
-					if (documentObj.object) {
-						updatedShape = documentObj.object?.shape?.geometry?.graphicsData?.[0]?.shape
-							?? documentObj.object?.shape;
-					} else {
-						updatedShape = canvaslib.create_drawing_mask_shape(documentObj);
-					}
-					if (updatedShape) mask.beginFill().drawShape(updatedShape).endFill();
-				}
-			};
-
-			PluginsManager.maskingHooks.forEach(hook => {
-				hooksManager.addHook(this.uuid, hook, (doc) => {
-					setTimeout(() => {
-						updateMethod(doc);
-					}, 100);
-				});
-			});
-
-			hooksManager.addHook(this.uuid, this.getHook("update", uuid), (doc) => {
-				setTimeout(() => {
-					updateMethod(doc);
-				}, 100);
-			}, { documentUuid: uuid });
-
-			maskFilter.masks.push(shapeToAdd);
-		}
-
-		for (const shapeData of maskShapes) {
-			const shape = canvaslib.createShape(shapeData);
-			shape.cullable = true;
-			shape.custom = true;
-			shape.renderable = false;
-			this.spriteContainer.addChild(shape);
-			this.shapes[shapeData?.name ?? "shape-" + foundry.utils.randomID()] = shape;
-			maskFilter.masks.push(shape);
-		}
-
-		this.sprite.filters.push(maskFilter);
-	}
-
-	/**
-	 * Builds the initial wall-constrained mask graphic and wires hooks that recompute
-	 * the sweep when walls change or when the attached source moves.
-	 *
-	 * @param {MaskFilter} maskFilter
-	 * @private
-	 */
-	_setupWallMask(maskFilter) {
-		const shape = this._computeWallPolygon();
-		if (!shape) return;
-
-		const graphics = new PIXI.LegacyGraphics().beginFill().drawShape(shape).endFill();
-		graphics.cullable = true;
-		graphics.custom = true;
-		graphics.renderable = false;
-		graphics.uuid = "__constrainedByWalls";
-		canvas.stage.addChild(graphics);
-		this._stageMasks.push(graphics);
-		maskFilter.masks.push(graphics);
-		this._wallMaskGraphics = graphics;
-
-		const recompute = () => {
-			if (!this._wallMaskGraphics || this._ended) return;
-			const next = this._computeWallPolygon();
-			if (!next) return;
-			this._wallMaskGraphics.clear().beginFill().drawShape(next).endFill();
-		};
-
-		const debouncedRecompute = () => {
-			if (this._wallMaskDirty) return;
-			this._wallMaskDirty = true;
-			this._setTimeout(() => {
-				this._wallMaskDirty = false;
-				recompute();
-			}, 100);
-		};
-
-		for (const hook of ["createWall", "updateWall", "deleteWall"]) {
-			hooksManager.addHook(this.uuid, hook, debouncedRecompute);
-		}
-
-		if (CONSTANTS.IS_V14) {
-			for (const hook of ["createLevel", "updateLevel", "deleteLevel"]) {
-				hooksManager.addHook(this.uuid, hook, (level) => {
-					if (level?.parent?.id !== this.data.sceneId) return;
-					debouncedRecompute();
-				});
-			}
-		}
-
-		const attachedToSource = this.data.attachTo?.active && lib.is_UUID(this.data.source);
-		const sourceRefreshHook = attachedToSource && this.getSourceHook("refresh");
-		if (sourceRefreshHook) {
-			hooksManager.addHook(this.uuid, sourceRefreshHook, (placeable) => {
-				if (placeable?.document?.uuid !== this.data.source) return;
-				recompute();
-			}, { documentUuid: this.data.source });
-		}
-	}
-
-	/**
-	 * Computes the wall-constrained polygon for this effect from the source position.
-	 *
-	 * @returns {PIXI.Polygon|null}
-	 * @private
-	 */
-	_computeWallPolygon() {
-		const cfg = this.data.constrainedByWalls;
-		if (!cfg) return null;
-
-		const origin = cfg.origin ?? this.sourcePosition;
-		if (!origin || !lib.is_real_number(origin.x) || !lib.is_real_number(origin.y)) return null;
-
-		const elevation = lib.is_real_number(origin.elevation)
-			? origin.elevation
-			: canvaslib.get_object_elevation(this.source ?? this.sourceDocument ?? {});
-
-		return canvaslib.computeWallPolygon({ ...origin, elevation }, {
-			type: cfg.type,
-			radius: cfg.radius,
-			level: cfg.level ?? this._resolveWallSweepLevel(),
-		});
-	}
-
-	/**
-	 * Resolves which scene Level the wall sweep should consult on Foundry v14.
-	 * Returns null on v13 (where Levels do not exist) and when no clear
-	 * affinity is available, in which case the polygon backend falls back to
-	 * `canvas.level` (the currently viewed level).
-	 *
-	 * Priority: an attached source's `document.level`, then a single-entry
-	 * `.onLevels()` selection, then the lowest-elevation Level whose vertical
-	 * range overlaps the effect.
-	 *
-	 * @returns {foundry.documents.Level|null}
-	 * @private
-	 */
-	_resolveWallSweepLevel() {
-		if (!CONSTANTS.IS_V14) return null;
-		const sceneLevels = canvas.scene?.levels;
-		if (!sceneLevels?.size) return null;
-
-		const sourceDoc = this.sourceDocument;
-		const attachedLevelId = this.data.attachTo?.active ? sourceDoc?.level : null;
-		if (attachedLevelId) {
-			const fromSource = sceneLevels.get(attachedLevelId);
-			if (fromSource) return fromSource;
-		}
-
-		if (this.data.levels?.length === 1) {
-			const entry = this.data.levels[0];
-			const fromSection = sceneLevels.get(entry) ?? sceneLevels.getName?.(entry);
-			if (fromSection) return fromSection;
-		}
-
-		const [zMin, zMax, topInclusive] = this._getEffectiveVerticalExtent();
-		let best = null;
-		for (const level of sceneLevels) {
-			const ext = level.elevation;
-			if (!ext) continue;
-			if (intervalsOverlap(zMin, zMax, ext.bottom, ext.top, topInclusive)) {
-				if (!best || (ext.bottom ?? -Infinity) < (best.elevation.bottom ?? -Infinity)) {
-					best = level;
-				}
-			}
-		}
-		return best;
+	_setupMasks() {
+		setupMasks(this, hooksManager);
 	}
 
 	/**
@@ -3066,13 +2201,13 @@ export default class CanvasEffect extends PIXI.Container {
 					const targetVisible =
 						this.target
 						&& isAttachedPlaceableVisible(this.target)
-						&& (!attachedToTarget || (this.targetMesh?.occluded ?? true));
+						&& (!attachedToTarget || !this.targetMesh?.occluded);
 					this._baseRenderable =
 						baseRenderable &&
 						(!sourceHidden || game.user.isGM) &&
 						(sourceVisible || targetVisible) &&
 						this._checkWallCollisions();
-					this.alpha = sourceVisible && sourceHidden ? 0.5 : 1.0;
+					this.alpha = this._userAlpha * (sourceVisible && sourceHidden ? 0.5 : 1.0);
 					this._recomputeRenderable();
 				};
 				hooksManager.addHook(this.uuid, "sightRefresh", refreshVisibility, { effect: this, callNow: true });
@@ -3106,6 +2241,15 @@ export default class CanvasEffect extends PIXI.Container {
 			if (this.data.attachTo?.bindAlpha) {
 				alpha = this.getSourceData().alpha;
 			}
+		}
+
+		// With bindVisibility, the line of sight is checked together with the visibility of the source
+		if (this._needsLineOfSight && !(attachedToSource && this.data.attachTo?.bindVisibility)) {
+			hooksManager.addHook(this.uuid, "sightRefresh", () => {
+				if (this._ended) return;
+				this._baseRenderable = baseRenderable && this._checkWallCollisions();
+				this._recomputeRenderable();
+			}, { effect: this, callNow: true });
 		}
 
 		if (attachedToTarget) {
@@ -3353,24 +2497,6 @@ export default class CanvasEffect extends PIXI.Container {
 		);
 	}
 
-	_checkWallCollisions() {
-		if (
-			!this.data.stretchTo?.attachTo ||
-			!this.data.stretchTo?.requiresLineOfSight
-		)
-			return true;
-
-		const ray = new foundry.canvas.geometry.Ray(this.sourcePosition, this.targetPosition);
-
-		const blockingObjects = canvas.walls.checkCollision(ray, { type: "sight" });
-
-		if (!blockingObjects.length && !this.data.stretchTo?.hideLineOfSight) {
-			SequencerEffectManager.endEffects({ effects: this });
-		}
-
-		return !blockingObjects.length;
-	}
-
 	/**
 	 * Rotates the effect towards the target
 	 *
@@ -3615,590 +2741,6 @@ export default class CanvasEffect extends PIXI.Container {
 		} catch (err) {
 			lib.debug_error(err);
 		}
-	}
-
-	/**
-	 * Provided an animation targeting the rotation of the sprite's primary container, this method will counter-rotate
-	 * the sprite in an equal fashion so that the sprite's rotation remains static relative to this animation
-	 *
-	 * @param animation
-	 * @returns {*[]}
-	 * @private
-	 */
-	_counterAnimateRotation(animation) {
-		if (
-			animation.target === this.spriteContainer &&
-			this.data.zeroSpriteRotation
-		) {
-			delete animation.target;
-			let counterAnimation = foundry.utils.deepClone(animation);
-			animation.target = this.spriteContainer;
-			counterAnimation.target = this.sprite;
-			if (counterAnimation.values) {
-				counterAnimation.values = counterAnimation.values.map(
-					(value) => value * -1
-				);
-			} else {
-				counterAnimation.from *= -1;
-				counterAnimation.to *= -1;
-			}
-			if (!Array.isArray(animation)) {
-				animation = [animation, counterAnimation];
-			} else {
-				animation.push(counterAnimation);
-			}
-		}
-
-		return animation;
-	}
-
-	/**
-	 * Plays the custom animations of this effect
-	 *
-	 * @returns {number}
-	 * @private
-	 */
-	_playCustomAnimations() {
-		if (!this.data.animations) return 0;
-
-		this._playAnimations(
-			foundry.utils.deepClone(this.data.animations) ?? [],
-			this.actualCreationTime - this.creationTimestamp
-		);
-	}
-
-	_playAnimations(animations, timeDifference = 0) {
-		let animationsToSend = [];
-
-		const oneShotAnimations = animations.filter(
-			(animation) => !animation.looping && !animation.fromEnd
-		);
-
-		for (let animation of oneShotAnimations) {
-			if (animation.target === 'alphaFilter') {
-				animation.target = this
-				animation.propertyName = 'effectAlpha'
-			} else if (animation.target === "effect") {
-				animation.target = this;
-			} else {
-				animation.target = foundry.utils.getProperty(this, animation.target);
-			}
-
-			if (!animation.target) continue;
-
-			if (animation.propertyName.indexOf("rotation") > -1) {
-				animation.from = animation.from * (Math.PI / 180);
-				animation.to = animation.to * (Math.PI / 180);
-			}
-
-			if (
-				["position.x", "position.y", "height", "width"].includes(
-					animation.propertyName
-				) &&
-				animation.gridUnits
-			) {
-				animation.from *= canvas.grid.size;
-				animation.to *= canvas.grid.size;
-			}
-
-			if (
-				["position.x", "position.y", "height", "width"].includes(
-					animation.propertyName
-				) &&
-				animation.screenSpace
-			) {
-				const [screenWidth, screenHeight] = canvas.screenDimensions;
-				const dimension = animation.propertyName === "position.x" || animation.propertyName === "width"
-					? screenWidth
-					: screenHeight;
-				animation.from *= dimension;
-				animation.to *= dimension;
-			}
-
-			if (["hue"].includes(animation.propertyName)) {
-				animation.getPropertyName = "values." + animation.propertyName;
-			}
-
-			animationsToSend = animationsToSend.concat(
-				this._counterAnimateRotation(animation)
-			);
-		}
-
-		const loopingAnimations = animations.filter(
-			(animation) => animation.looping
-		);
-
-		for (let animation of loopingAnimations) {
-			if (animation.target === 'alphaFilter') {
-				animation.target = this
-				animation.propertyName = 'effectAlpha'
-			} else if (animation.target === "effect") {
-				animation.target = this;
-			} else {
-				animation.target = foundry.utils.getProperty(this, animation.target);
-			}
-
-			if (!animation.target) continue;
-
-			if (animation.propertyName.indexOf("rotation") > -1) {
-				animation.values = animation.values.map((angle) => {
-					return angle * (Math.PI / 180);
-				});
-			}
-
-			if (
-				["position.x", "position.y", "height", "width"].includes(
-					animation.propertyName
-				) &&
-				animation.gridUnits
-			) {
-				animation.values = animation.values.map((value) => {
-					return value * canvas.grid.size;
-				});
-			}
-
-			if (["hue"].includes(animation.propertyName)) {
-				animation.getPropertyName = "values." + animation.propertyName;
-			}
-
-			animationsToSend = animationsToSend.concat(
-				this._counterAnimateRotation(animation)
-			);
-		}
-
-		if (!(this instanceof PersistentCanvasEffect)) {
-			animationsToSend = animationsToSend.concat(
-				this._getFromEndCustomAnimations()
-			);
-		}
-
-		setTimeout(() => {
-			SequencerAnimationEngine.addAnimation(
-				this.id,
-				animationsToSend,
-				timeDifference
-			);
-		}, 20);
-	}
-
-	_getFromEndCustomAnimations(immediate = false) {
-		let fromEndAnimations = [];
-
-		const animations = foundry.utils.deepClone(this.data.animations) ?? [];
-
-		const oneShotEndingAnimations = animations.filter(
-			(animation) => !animation.looping && animation.fromEnd
-		);
-
-		for (let animation of oneShotEndingAnimations) {
-			animation.target = foundry.utils.getProperty(this, animation.target);
-
-			if (!animation.target) continue;
-
-			animation.delay = lib.is_real_number(immediate)
-				? Math.max(immediate - animation.duration + animation.delay, 0)
-				: Math.max(
-					this._totalDuration - animation.duration + animation.delay,
-					0
-				);
-
-			if (animation.propertyName.indexOf("rotation") > -1) {
-				animation.from = animation.from * (Math.PI / 180);
-				animation.to = animation.to * (Math.PI / 180);
-			}
-
-			if (
-				["position.x", "position.y", "height", "width"].includes(
-					animation.propertyName
-				) &&
-				animation.gridUnits
-			) {
-				animation.from *= canvas.grid.size;
-				animation.to *= canvas.grid.size;
-			}
-
-			fromEndAnimations = fromEndAnimations.concat(
-				this._counterAnimateRotation(animation)
-			);
-		}
-
-		return fromEndAnimations;
-	}
-
-	/**
-	 * Fades in the effect at the start of the effect
-	 *
-	 * @returns {number|*}
-	 * @private
-	 */
-	_fadeIn() {
-		if (!this.data.fadeIn || !this.sprite) return 0;
-
-		let fadeIn = this.data.fadeIn;
-
-		if (
-			this.actualCreationTime -
-			(this.creationTimestamp + fadeIn.duration + fadeIn.delay) >
-			0
-		) {
-			return;
-		}
-
-		this.effectAlpha = 0.0;
-
-		SequencerAnimationEngine.addAnimation(this.id, {
-			target: this,
-			propertyName: "effectAlpha",
-			to: this.data.opacity,
-			duration: fadeIn.duration,
-			ease: fadeIn.ease,
-			delay: fadeIn.delay,
-			absolute: true,
-		});
-
-		return fadeIn.duration + fadeIn.delay;
-	}
-
-	/**
-	 * Fades in the effect's audio at the start of the effect
-	 *
-	 * @returns {number|*}
-	 * @private
-	 */
-	_fadeInAudio() {
-		if (!this.data.fadeInAudio || !this.sprite || !this.sprite.hasAnimatedMedia) return 0;
-
-		let fadeInAudio = this.data.fadeInAudio;
-
-		if (
-			this.actualCreationTime -
-			(this.creationTimestamp +
-				fadeInAudio.duration +
-				fadeInAudio.delay) >
-			0
-		)
-			return;
-
-		this.sprite.volume = 0.0;
-
-		SequencerAnimationEngine.addAnimation(this.id, {
-			target: this.sprite,
-			propertyName: "volume",
-			to:
-				(this.data.volume ?? 0) *
-				game.settings.get("core", "globalInterfaceVolume"),
-			duration: fadeInAudio.duration,
-			ease: fadeInAudio.ease,
-			delay: fadeInAudio.delay,
-			absolute: true,
-		});
-
-		return fadeInAudio.duration + fadeInAudio.delay;
-	}
-
-	/**
-	 * Fades out the effect at the end of the effect's duration
-	 *
-	 * @returns {number|*}
-	 * @private
-	 */
-	_fadeOut(immediate = false) {
-		if (!this.data.fadeOut || !this.sprite) return 0;
-
-		const fadeOut = this.data.fadeOut;
-		const delay = lib.is_real_number(immediate)
-			? Math.max(immediate - fadeOut.duration + fadeOut.delay, 0)
-			: Math.max(this._totalDuration - fadeOut.duration + fadeOut.delay, 0);
-
-		SequencerAnimationEngine.addAnimation(this.id, {
-			target: this,
-			propertyName: "effectAlpha",
-			to: 0.0,
-			duration: fadeOut.duration,
-			ease: fadeOut.ease,
-			delay,
-			absolute: true,
-		});
-
-		return fadeOut.duration + delay;
-	}
-
-	/**
-	 * Fades out the effect at the end of the effect's duration
-	 *
-	 * @returns {number|*}
-	 * @private
-	 */
-	_fadeOutAudio(immediate = false) {
-		if (!this.data.fadeOutAudio || !this.sprite || !this.sprite.hasAnimatedMedia) return 0;
-
-		const fadeOutAudio = this.data.fadeOutAudio;
-		const delay = lib.is_real_number(immediate)
-			? Math.max(immediate - fadeOutAudio.duration + fadeOutAudio.delay, 0)
-			: Math.max(
-				this._totalDuration - fadeOutAudio.duration + fadeOutAudio.delay,
-				0
-			);
-
-		setTimeout(() => {
-			SequencerAnimationEngine.addAnimation(this.id, {
-				target: this.sprite,
-				propertyName: "volume",
-				to: 0.0,
-				duration: fadeOutAudio.duration,
-				ease: fadeOutAudio.ease,
-				delay,
-				absolute: true,
-			});
-		});
-
-		return fadeOutAudio.duration + delay;
-	}
-
-	/**
-	 * Determines the scale to animate from or to
-	 * @param property
-	 * @returns {{x: number, y: number}}
-	 * @private
-	 */
-	_determineScale(property) {
-		let scale = {
-			x: this.sprite.scale.x,
-			y: this.sprite.scale.y,
-		};
-
-		if (lib.is_real_number(property.value)) {
-			scale.x *= property.value * this.gridSizeDifference * this.flipX;
-			scale.y *= property.value * this.gridSizeDifference * this.flipY;
-		} else {
-			scale.x *= property.value.x * this.gridSizeDifference * this.flipX;
-			scale.y *= property.value.y * this.gridSizeDifference * this.flipY;
-		}
-
-		return scale;
-	}
-
-	/**
-	 * Scales the effect in at the start of the effect
-	 *
-	 * @returns {number|*}
-	 * @private
-	 */
-	_scaleIn() {
-		if (!this.data.scaleIn || !this.sprite) return 0;
-
-		let scaleIn = this.data.scaleIn;
-		let fromScale = this._determineScale(scaleIn);
-
-		if (
-			this.actualCreationTime -
-			(this.creationTimestamp + scaleIn.duration + scaleIn.delay) >
-			0
-		)
-			return;
-
-		let toScale = {
-			x: this.sprite.scale.x,
-			y: this.sprite.scale.y,
-		};
-
-		this.sprite.scale.set(fromScale.x, fromScale.y);
-
-		SequencerAnimationEngine.addAnimation(this.id, [
-			{
-				target: this.sprite,
-				propertyName: "scale.x",
-				from: fromScale.x,
-				to: toScale.x,
-				duration: scaleIn.duration,
-				ease: scaleIn.ease,
-				delay: scaleIn.delay,
-				absolute: true,
-			},
-			{
-				target: this.sprite,
-				propertyName: "scale.y",
-				from: fromScale.y,
-				to: toScale.y,
-				duration: scaleIn.duration,
-				ease: scaleIn.ease,
-				delay: scaleIn.delay,
-				absolute: true,
-			},
-		]);
-
-		return scaleIn.duration + scaleIn.delay;
-	}
-
-	/**
-	 * Scales the effect out at the end of the effect's duration
-	 *
-	 * @returns {number|*}
-	 * @private
-	 */
-	_scaleOut(immediate = false) {
-		if (!this.data.scaleOut || !this.sprite) return 0;
-
-		const scaleOut = this.data.scaleOut;
-		const scale = this._determineScale(scaleOut);
-
-		const delay = lib.is_real_number(immediate)
-			? Math.max(immediate - scaleOut.duration + scaleOut.delay, 0)
-			: Math.max(
-				this._totalDuration - scaleOut.duration + scaleOut.delay,
-				0
-			);
-
-		SequencerAnimationEngine.addAnimation(this.id, [
-			{
-				target: this.sprite,
-				propertyName: "scale.x",
-				to: scale.x,
-				duration: scaleOut.duration,
-				ease: scaleOut.ease,
-				delay,
-				absolute: true,
-			},
-			{
-				target: this.sprite,
-				propertyName: "scale.y",
-				to: scale.y,
-				duration: scaleOut.duration,
-				ease: scaleOut.ease,
-				delay,
-				absolute: true,
-			},
-		]);
-
-		return scaleOut.duration + delay;
-	}
-
-	/**
-	 * Rotates the effect in at the start of the effect
-	 *
-	 * @returns {number|*}
-	 * @private
-	 */
-	_rotateIn() {
-		if (!this.data.rotateIn || !this.sprite) return 0;
-
-		let rotateIn = this.data.rotateIn;
-
-		if (
-			this.actualCreationTime -
-			(this.creationTimestamp + rotateIn.duration + rotateIn.delay) >
-			0
-		)
-			return;
-
-		let original_radians = this.spriteContainer.rotation;
-		this.spriteContainer.rotation = rotateIn.value * (Math.PI / 180);
-
-		SequencerAnimationEngine.addAnimation(
-			this.id,
-			this._counterAnimateRotation({
-				target: this.spriteContainer,
-				propertyName: "rotation",
-				to: original_radians,
-				duration: rotateIn.duration,
-				ease: rotateIn.ease,
-				delay: rotateIn.delay,
-				absolute: true,
-			})
-		);
-
-		return rotateIn.duration + rotateIn.delay;
-	}
-
-	/**
-	 * Rotates the effect out at the end of the effect's duration
-	 *
-	 * @returns {number|*}
-	 * @private
-	 */
-	_rotateOut(immediate = false) {
-		if (!this.data.rotateOut || !this.sprite) return 0;
-
-		const rotateOut = this.data.rotateOut;
-
-		const delay = lib.is_real_number(immediate)
-			? Math.max(immediate - rotateOut.duration + rotateOut.delay, 0)
-			: Math.max(
-				this._totalDuration - rotateOut.duration + rotateOut.delay,
-				0
-			);
-
-		SequencerAnimationEngine.addAnimation(
-			this.id,
-			this._counterAnimateRotation({
-				target: this.spriteContainer,
-				propertyName: "rotation",
-				to: rotateOut.value * (Math.PI / 180),
-				duration: rotateOut.duration,
-				ease: rotateOut.ease,
-				delay,
-				absolute: true,
-			})
-		);
-
-		return rotateOut.duration + delay;
-	}
-
-	/**
-	 * Causes the effect to move towards the given location
-	 *
-	 * @returns {number|*}
-	 * @private
-	 */
-	_moveTowards() {
-		if (!this.data.moves || !this.sprite) return 0;
-
-		let moves = this.data.moves;
-
-		const targetPos = this.targetPosition;
-
-		let movementDuration = this._totalDuration;
-		if (this.data.moveSpeed) {
-			const distance = canvaslib.distance_between(
-				this.sourcePosition,
-				targetPos
-			);
-			movementDuration = (distance / this.data.moveSpeed) * 1000;
-		}
-
-		if (this.data.moves.rotate) this._rotateTowards();
-
-		const duration = movementDuration - moves.delay;
-
-		if (
-			this.actualCreationTime -
-			(this.creationTimestamp + duration + moves.delay) >
-			0
-		)
-			return;
-
-		SequencerAnimationEngine.addAnimation(this.id, [
-			{
-				target: this,
-				propertyName: "position.x",
-				to: targetPos.x,
-				duration: duration,
-				ease: moves.ease,
-				delay: moves.delay,
-				absolute: true
-			},
-			{
-				target: this,
-				propertyName: "position.y",
-				to: targetPos.y,
-				duration: duration,
-				ease: moves.ease,
-				delay: moves.delay,
-				absolute: true
-			},
-		]);
-
-		return duration + moves.delay;
 	}
 
 	/**

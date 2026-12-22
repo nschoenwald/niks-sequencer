@@ -102,7 +102,8 @@ class Database {
       } else {
         this.privateModules = this.privateModules.filter(mod => mod !== inModuleName);
       }
-      this.entries[inModuleName] = processedEntries;
+      // Assigned as a whole, so open Database Viewers and Effect Players notice
+      this.entries = { ...this.entries, [inModuleName]: processedEntries };
     } else {
       if (isPrivate) this.privateModules.push(inModuleName);
       this.entries = foundry.utils.mergeObject(this.entries, {

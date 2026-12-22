@@ -90,13 +90,13 @@ class GrapeJuiceIsometrics extends Plugin {
 
 	sourcePosition({ effect, position, height }={}) {
 
-		if (this.isIsometricActive(effect) && effect.source instanceof PlaceableObject) {
+		if (this.isIsometricActive(effect) && effect.source instanceof foundry.canvas.placeables.PlaceableObject) {
 			const elevation = ((effect.sourceDocument.elevation ?? 0) / canvas.scene.grid.distance) * canvas.grid.size;
 			position.x += elevation;
 			position.y -= elevation;
 			if (
 				effect.data.isometric?.overlay ||
-				effect.target instanceof PlaceableObject
+				effect.target instanceof foundry.canvas.placeables.PlaceableObject
 			) {
 				position.x += height / 2;
 				position.y -= height / 2;
@@ -109,7 +109,7 @@ class GrapeJuiceIsometrics extends Plugin {
 
 	targetPosition({ effect, position, height }={}) {
 
-		if (this.isIsometricActive(effect) && effect.target instanceof PlaceableObject) {
+		if (this.isIsometricActive(effect) && effect.target instanceof foundry.canvas.placeables.PlaceableObject) {
 			const targetHeight = height / 2;
 			const elevation = ((effect.targetDocument.elevation ?? 0) / canvas.scene.grid.distance) * canvas.grid.size;
 			position.x += elevation + targetHeight;

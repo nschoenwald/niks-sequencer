@@ -1,12 +1,12 @@
 import SequencerAnimationEngine from "../modules/sequencer-animation-engine.js";
 import * as lib from "../lib/lib.js";
-import SequenceManager from "../modules/sequence-manager.js";
 import * as canvaslib from "../lib/canvas-lib.js";
 import * as soundlib from "../lib/sound-lib.js";
 import { SequencerFileBase } from "../modules/sequencer-file.js";
 import CONSTANTS from "../constants.js";
 import flagManager from "../utils/flag-manager.js";
 import SequencerSoundManager from "../modules/sequencer-sound-manager.js";
+import { toStoredData } from "../utils/persistence.js";
 
 
 /**
@@ -28,12 +28,17 @@ const global_sound_mixin = (base_class) =>
 			return {
 				...this.data.locationOptions,
 				...this.playbackOptions,
-				volume: this.data.fadeIn ? 0 : this.data.volume,
+				// The current fade level, so a loop that starts over neither restarts the fade nor stays silent
+				volume: this.volume * this.fadeLevel,
 			};
 		}
 
 		async playSound(){
-			this.sound.play(this.playData);
+			await this.sound.play(this.playData);
+		}
+
+		_applyFadeLevel() {
+			this.sound.volume = this.volume * this.fadeLevel;
 		}
 	}
 
@@ -45,12 +50,8 @@ const placed_sound_mixin = (base_class) =>
 		constructor(...args) {
 			super(...args);
 			if (this.isSourceDestroyed) {
-				this.stop();
+				this.tearDown();
 			}
-		}
-
-		get volume_property() {
-			return "volume_multiplier";
 		}
 
 		async load(){
@@ -92,7 +93,7 @@ const placed_sound_mixin = (base_class) =>
 		}
 
 		update() {
-			if (this.state !== SOUND_STATES.PLAYING) return;
+			if (this.state === SOUND_STATES.ENDED) return;
 			this._updatePlayback();
 		}
 
@@ -129,7 +130,7 @@ const placed_sound_mixin = (base_class) =>
 		_updatePlayback() {
 			if (!this.sound?.gain) return;
 
-			let volume = this.data.volume ?? 0.8;
+			const volume = this.volume;
 
 			let {
 				easing = true,
@@ -252,24 +253,12 @@ const placed_sound_mixin = (base_class) =>
 				}
 			}
 
-			let finalVolume = playback.volume;
-			if (this.data.attachTo?.active) {
-				if (this.sourceDocument.hidden) {
-					finalVolume = 0;
-				}
-			}
-
-			// Applied every frame: fades animate volume_multiplier
-			this.sound.volume = finalVolume * this.sound.volume_multiplier;
+			// Applied every frame: fades animate the fade level
+			this.sound.volume = this.isSourceHidden ? 0 : playback.volume * this.fadeLevel;
 		}
 
 		get playData() {
-			let volume = this.data.volume ?? 0.8;
-			if (this.data.attachTo?.active) {
-				if (this.sourceDocument.hidden) {
-					volume = 0;
-				}
-			}
+			const volume = this.isSourceHidden ? 0 : this.volume;
 			// `sourceData ??= {}` would alloc a fresh empty object every
 			// call and defeat the per-frame memoization in
 			// _resolveLevelForSourceData. Reuse a single empty fallback.
@@ -359,7 +348,7 @@ const placed_sound_mixin = (base_class) =>
 				const sourcePos = this.sourcePosition;
 				const targetPos = this.targetPosition;
 
-				SequencerAnimationEngine.addAnimation(this.data._id, {
+				SequencerAnimationEngine.addAnimation(this.id, {
 					target: this,
 					propertyName: "position.x",
 					from: sourcePos.x,
@@ -370,7 +359,7 @@ const placed_sound_mixin = (base_class) =>
 					absolute: true
 				});
 
-				SequencerAnimationEngine.addAnimation(this.data._id, {
+				SequencerAnimationEngine.addAnimation(this.id, {
 					target: this,
 					propertyName: "position.y",
 					from: sourcePos.y,
@@ -383,49 +372,49 @@ const placed_sound_mixin = (base_class) =>
 			}
 		}
 
-		stop() {
+		_cleanUp() {
 			canvas.app.ticker.remove(this.update, this);
-			if (this.panner) {
-				this.panner.disconnect();
-			}
-			super.stop();
+			this.panner?.disconnect();
+			super._cleanUp();
 		}
 	};
 
 const persistent_sound_mixin = (base_class) =>
 	class extends base_class {
-		stop() {
-			flagManager.removeFlags(this.context.uuid, {
-				sounds: this.data
-			});
-			let extraEndDuration = this.data.extraEndDuration ?? 0;
-			let endDuration = extraEndDuration + this.fadeOut();
-			setTimeout(() => {
-				SequenceManager.RunningSounds.delete(this.id);
-				super.stop();
-			}, endDuration);
+		stop({ finished = false } = {}) {
+			// When it is ended by something else, that also takes care of removing it from storage
+			if (finished && this.context) {
+				flagManager.removeFlags(this.context.uuid, { sounds: toStoredData(this.data)._id });
+			}
+			super.stop({ finished });
 		}
 
-		fadeIn() {
-			let fadeInDuration = Math.min(this.data.fadeIn.duration, this.totalDuration)
-			if (this.creationTimeDelta <= fadeInDuration) {
-				super.fadeIn();
-			}
+		_getEndDuration() {
+			const extraEndDuration = this.data.extraEndDuration || 0;
+			return Math.max(extraEndDuration, this.fadeOut(extraEndDuration));
+		}
+
+		get _fadesIn() {
+			return super._fadesIn && this.creationTimeDelta <= this.data.fadeIn.duration;
+		}
+
+		/** A sound without a set number of loops has no end to fade out towards. It fades out when it is ended. */
+		get _fadesOutAtEnd() {
+			return super._fadesOutAtEnd && !!this.totalLoops;
 		}
 
 		get startOffset() {
-			let offset = (this.startTime ?? 0);
-			if (this.creationTimeDelta > this.soundDuration && this.state === SOUND_STATES.STARTING) {
-				offset += this.creationTimeDelta % this.duration;
+			// Clients that start it later (e.g. after a reload) join where it would be by now
+			if (this._started || this.creationTimeDelta <= this.soundDuration) return super.startOffset;
+			if (this.loopTimes) {
+				const { loopStart, loopEnd } = this.loopTimes;
+				return loopStart + ((this.creationTimeDelta - loopStart) % (loopEnd - loopStart));
 			}
-			return offset;
+			return super.startOffset + (this.creationTimeDelta % this.duration);
 		}
 
 		get loopDuration() {
-			if (this.state === SOUND_STATES.STARTING) {
-				return super.loopDuration -  this.startOffset;
-			}
-			return super.loopDuration;
+			return this._started ? super.loopDuration : super.loopDuration - (this.startOffset - super.startOffset);
 		}
 
 		get isLoopingSound() {
@@ -570,6 +559,36 @@ export class SequencerSound {
 		this.totalLoops = this.data.loopOptions.loops ?? 0;
 		this.delayBetweenLoops = this.data.loopOptions.loopDelay ?? 0;
 		this.position = this.sourcePosition;
+	}
+
+	/**
+	 * The volume before fades and distance.
+	 */
+	get volume() {
+		return this.data.volume ?? 0.8;
+	}
+
+	/**
+	 * How far the sound is faded in, from 0 to 1. This is what fades animate.
+	 */
+	get fadeLevel() {
+		return this.sound?.volume_multiplier ?? 1.0;
+	}
+
+	set fadeLevel(value) {
+		this.sound.volume_multiplier = value;
+		this._applyFadeLevel();
+	}
+
+	/** Placed sounds apply their volume every frame anyway. */
+	_applyFadeLevel() {}
+
+	/**
+	 * Whether the sound is silent because it is attached to a hidden document.
+	 */
+	get isSourceHidden() {
+		const attachTo = this.data.attachTo;
+		return !!(attachTo?.active && attachTo.bindVisibility !== false && this.sourceDocument?.hidden);
 	}
 
 	static make(data) {
@@ -752,24 +771,26 @@ export class SequencerSound {
 	}
 
 	get looping() {
-		return this.isLoopingSound && this.state === SOUND_STATES.PLAYING;
+		if (this.delayBetweenLoops) return false;
+		if (this.isLoopingSound && this.state === SOUND_STATES.PLAYING) return true;
+		// A sound with a duration longer than its file repeats until the duration is over
+		return !this.loopTimes && this.duration > this.endTime - this.startTime;
 	}
 
 	get playbackOptions() {
 		let loopStart = (this.startTime ?? 0);
 		let loopEnd = (this.endTime ?? 0);
 		let offset = this.startOffset / 1000;
-		lib.debug("SOUND DEBUG", [this, this.currentLoop, Object.keys(SOUND_STATES)[this.state]])
 		if(this.loopTimes && this.isLoopingSound){
 			if(this.state === SOUND_STATES.PLAYING){
 				loopStart = this.loopTimes.loopStart;
-				offset = this.loopTimes.loopStart;
+				offset = this.loopTimes.loopStart / 1000;
 			}
 			if(this.state === SOUND_STATES.STARTING || this.state === SOUND_STATES.PLAYING){
 				loopEnd = this.loopTimes.loopEnd;
 			}
-			if(this.state === SOUND_STATES.ENDING){
-				loopStart = this.loopTimes.forcedEnd || this.loopTimes.loopEnd;
+			if(this.state === SOUND_STATES.ENDING && this._started){
+				offset = (this.loopTimes.forcedEnd || this.loopTimes.loopEnd) / 1000;
 			}
 		}
 		return {
@@ -791,7 +812,7 @@ export class SequencerSound {
 			await sound.load();
 			this.sound = sound;
 		}
-		this.soundDuration = this.sound.duration * 1000;
+		this.soundDuration = (this.sound.duration || 0) * 1000;
 
 		this.startTime = 0;
 		this.endTime = this.soundDuration;
@@ -819,9 +840,8 @@ export class SequencerSound {
 
 		this.totalDuration = this.duration;
 
-		if (this.totalLoops && !this.data.duration) {
-			this.totalDuration += this.delayBetweenLoops;
-			this.totalDuration *= this.totalLoops + 1;
+		if (this.totalLoops) {
+			this.totalDuration = (this.duration + this.delayBetweenLoops) * this.totalLoops - this.delayBetweenLoops;
 		}
 
 		if (
@@ -838,13 +858,7 @@ export class SequencerSound {
 
 		this.sound.data = this.data;
 		this.sound.sound_id = this.data._id;
-		this.sound.loop = this.totalDuration > this.soundDuration && !(this.totalLoops && this.delayBetweenLoops);
-		this.sound.volume_multiplier = 1.0;
-		this.sound.volume = this.data.volume * this.sound.volume_multiplier;
-	}
-
-	get volume_property() {
-		return "volume";
+		this.sound.volume_multiplier = this._fadesIn ? 0.0 : 1.0;
 	}
 
 	get file() {
@@ -890,9 +904,15 @@ export class SequencerSound {
 	startPlay() {
 		let { promise, resolve } = Promise.withResolvers();
 		this.#resolve = resolve;
+		if (this.state === SOUND_STATES.ENDED) {
+			resolve();
+			return promise;
+		}
 		this.#addTiedDocumentHooks();
-		promise.then(() => this.#removeTiedDocumentHooks());
-		this.play();
+		this.play().catch((error) => {
+			console.error(`Sequencer | Could not play sound ${this.sound?.src}`, error);
+			this.tearDown();
+		});
 		return promise;
 	}
 
@@ -907,6 +927,15 @@ export class SequencerSound {
 			});
 			this.#tiedDocumentHooks.push([hookName, hookId]);
 		}
+		// Other sounds end on their own, and are heard from the last position until then
+		if (this.data.persist && this.data.attachTo?.active && lib.is_UUID(this.data.source) && this.sourceDocument) {
+			const hookName = "delete" + this.sourceDocument.documentName;
+			const hookId = Hooks.on(hookName, (doc) => {
+				if (doc.uuid !== this.data.source) return;
+				SequencerSoundManager.sourceDeleted(this.data.source);
+			});
+			this.#tiedDocumentHooks.push([hookName, hookId]);
+		}
 	}
 
 	#removeTiedDocumentHooks() {
@@ -916,20 +945,37 @@ export class SequencerSound {
 		this.#tiedDocumentHooks = [];
 	}
 
+	/** Whether the audio has started playing at least once */
+	_started = false;
+
+	/** Whether the sound was told to end, and is fading out or playing its last part */
+	_stopping = false;
+
+	_timeouts = new Set();
+
+	_setTimeout(callback, ms) {
+		const id = setTimeout(() => {
+			this._timeouts.delete(id);
+			callback();
+		}, ms);
+		this._timeouts.add(id);
+		return id;
+	}
+
+	/**
+	 * Plays the audio from the start or, for a sound that loops, the next loop.
+	 */
 	async play() {
 
-		if (this.state === SOUND_STATES.ENDED){
-			return;
-		}
+		if (this.state === SOUND_STATES.ENDED) return;
 
-		if (!this.shouldPlaySound) {
-			this.state = SOUND_STATES.ENDED;
-			this.#resolve();
-			return;
+		// Foundry has already logged why a sound failed to load
+		if (!this.shouldPlaySound || !this.sound || this.sound.failed) {
+			return this.tearDown();
 		}
 
 		if (this.totalLoops && this.currentLoop > this.totalLoops) {
-			return this.stop();
+			return this.stop({ finished: true });
 		}
 
 		if(this.currentLoop === this.totalLoops){
@@ -937,31 +983,41 @@ export class SequencerSound {
 		}
 
 		if (game.audio.locked) {
-			setTimeout(() => this.play(), 100);
+			this._setTimeout(() => this.play(), 100);
 			return;
 		}
 
 		await this.sound.stop();
+		if (this.state === SOUND_STATES.ENDED) return;
 		await this.playSound();
-
-		if (!this.sound.gain) {
-			setTimeout(() => this.play(), 100);
+		if (this.state === SOUND_STATES.ENDED) {
+			this.sound.stop();
 			return;
 		}
 
-		if (this.state === SOUND_STATES.STARTING) {
-			this.animate();
+		if (!this.sound.gain) {
+			this._setTimeout(() => this.play(), 100);
+			return;
 		}
 
+		this._partStart = { time: performance.now(), offset: this.playbackOptions.offset * 1000 };
+
+		// The last part of a sound that was told to end, `stop` takes care of the rest
+		if (this._stopping && this.loopTimes) return;
+
 		if(this.isLoopingSound) {
+			const isLastLoop = this.totalLoops && this.currentLoop === this.totalLoops;
 			if(this.totalLoops) {
 				this.currentLoop += 1;
 			}
-			setTimeout(this.play.bind(this), this.loopDuration);
+			this._setTimeout(() => this.play(), this.loopDuration + (isLastLoop ? 0 : this.delayBetweenLoops));
 		}else{
-			setTimeout(() => {
-				this.stop();
-			}, this.duration);
+			this._setTimeout(() => this.stop({ finished: true }), this.duration);
+		}
+
+		if (!this._started) {
+			this._started = true;
+			this.animate();
 		}
 
 		if(this.state === SOUND_STATES.STARTING){
@@ -976,82 +1032,128 @@ export class SequencerSound {
 				duration = this.loopTimes.loopEnd;
 			} else if (this.state === SOUND_STATES.PLAYING) {
 				duration = this.loopTimes.loopEnd - this.loopTimes.loopStart;
-			} else if(this.state === SOUND_STATES.ENDING){
-				duration = this.soundDuration - this.loopTimes.loopEnd;
+			} else if(this.state === SOUND_STATES.ENDING && this._started){
+				duration = this.soundDuration - (this.loopTimes.forcedEnd || this.loopTimes.loopEnd);
 			}
 		}
 		return duration;
 	}
 
 	animate() {
-		if (!this.shouldPlaySound) return;
-
-		if (this.data.fadeIn) {
+		if (this._fadesIn) {
 			this.fadeIn();
 		}
 
-		if (this.data.fadeOut) {
+		if (this._fadesOutAtEnd) {
 			this.fadeOut();
 		}
 	}
 
-	stop() {
-		if(this.loopTimes && this.state !== SOUND_STATES.ENDED){
-			this.state = SOUND_STATES.ENDING;
+	get _fadesIn() {
+		return !!this.data.fadeIn;
+	}
 
-			let currentTime = this.sound.currentTime * 1000;
+	get _fadesOutAtEnd() {
+		return !!this.data.fadeOut;
+	}
 
-			let lastLoopWaitDuration = currentTime > this.loopTimes.loopStart
-				? this.loopTimes.loopEnd - currentTime
-				: this.loopTimes.loopStart - currentTime;
+	/**
+	 * Ends the sound: it fades out or plays its last part first, if it has one.
+	 *
+	 * @param {object} [options]
+	 * @param {boolean} [options.finished]    Whether it played to its end, so there is nothing left to play
+	 */
+	stop({ finished = false } = {}) {
+		if (this.state === SOUND_STATES.ENDED || this._stopping) return;
+		if (finished || !this._started) return this.tearDown();
+		this._stopping = true;
+		const duration = Math.max(this._getEndDuration(), this.loopTimes ? this._playLastPart() : 0);
+		if (duration <= 0) return this.tearDown();
+		this._setTimeout(() => this.tearDown(), duration);
+	}
 
-			if(this.loopTimes.forcedEnd) {
-				this.play();
-			}else{
-				setTimeout(() => {
-					this.play();
-				}, lastLoopWaitDuration);
-			}
-			let stopWaitDuration = this.loopTimes.forcedEnd
-				? this.duration - this.loopTimes.forcedEnd
-				: lastLoopWaitDuration + (this.duration - this.loopTimes.loopEnd);
-			return setTimeout(() => {
-				this.state = SOUND_STATES.ENDED;
-				this.sound.stop();
-				this.#resolve();
-			}, stopWaitDuration);
+	/**
+	 * How long the sound keeps playing after it was told to end.
+	 */
+	_getEndDuration() {
+		return 0;
+	}
+
+	/**
+	 * Plays the part after the loop of a sound with loop markers.
+	 *
+	 * @returns {number} How long it takes until that has finished
+	 */
+	_playLastPart() {
+		for (const id of this._timeouts) clearTimeout(id);
+		this._timeouts.clear();
+
+		const { loopStart, loopEnd, forcedEnd } = this.loopTimes;
+		const lastPart = this.soundDuration - (forcedEnd || loopEnd);
+		let wait = 0;
+		if (!forcedEnd) {
+			let position = this._partStart.offset + performance.now() - this._partStart.time;
+			if (position >= loopEnd) position = loopStart + ((position - loopStart) % (loopEnd - loopStart));
+			// The start and the end of a loop sound the same, so the last part can follow either
+			wait = (position <= loopStart ? loopStart : loopEnd) - position;
 		}
+		const play = () => {
+			this.state = SOUND_STATES.ENDING;
+			this.play();
+		};
+		if (wait > 0) this._setTimeout(play, wait);
+		else play();
+		return wait + lastPart;
+	}
+
+	/**
+	 * Ends the sound on this client right away.
+	 */
+	tearDown() {
+		if (this.state === SOUND_STATES.ENDED) return;
 		this.state = SOUND_STATES.ENDED;
-		this.sound.stop();
-		this.#resolve();
+		this._cleanUp();
+		this.#resolve?.();
+	}
+
+	_cleanUp() {
+		for (const id of this._timeouts) clearTimeout(id);
+		this._timeouts.clear();
+		SequencerAnimationEngine.endAnimations(this.id);
+		this.#removeTiedDocumentHooks();
+		this.sound?.stop();
 	}
 
 	fadeIn() {
-		this.sound.volume = 0.0;
-		SequencerAnimationEngine.addAnimation(this.data._id, {
-			target: this.sound,
-			propertyName: this.volume_property,
+		SequencerAnimationEngine.addAnimation(this.id, {
+			target: this,
+			propertyName: "fadeLevel",
 			from: 0.0,
 			to: 1.0,
-			duration: Math.min(this.data.fadeIn.duration, this.duration),
+			duration: Math.min(this.data.fadeIn.duration, this.totalDuration),
 			ease: this.data.fadeIn.ease,
-			delay: Math.min(this.data.fadeIn.delay, this.duration),
+			delay: Math.min(this.data.fadeIn.delay, this.totalDuration),
 			absolute: true
 		});
 	}
 
-	fadeOut(immediate = false) {
+	/**
+	 * Fades the sound out from its current volume, so the fade is over when the sound ends.
+	 *
+	 * @param {number} [remaining]    How long the sound still plays, defaults to its whole duration
+	 * @returns {number} How long it takes until the sound has faded out
+	 */
+	fadeOut(remaining = this.totalDuration) {
 		if (!this.data.fadeOut) return 0;
 
-		let duration = Math.min(this.data.fadeOut.duration, this.duration);
-		let delay = lib.is_real_number(immediate)
-			? Math.max(immediate - this.data.fadeOut.duration + this.data.fadeOut.delay, 0)
-			: Math.max(this.totalDuration - this.data.fadeOut.duration + this.data.fadeOut.delay, 0);
+		const duration = this._stopping
+			? this.data.fadeOut.duration
+			: Math.min(this.data.fadeOut.duration, this.totalDuration);
+		const delay = Math.max(remaining - this.data.fadeOut.duration + this.data.fadeOut.delay, 0);
 
-		SequencerAnimationEngine.addAnimation(this.data._id, {
-			target: this.sound,
-			propertyName: this.volume_property,
-			from: 1.0,
+		SequencerAnimationEngine.addAnimation(this.id, {
+			target: this,
+			propertyName: "fadeLevel",
 			to: 0.0,
 			duration,
 			ease: this.data.fadeOut.ease,

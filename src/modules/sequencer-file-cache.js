@@ -5,6 +5,8 @@ import SpritesheetPreparer from "./sequencer-spritesheet-preparer.js"
 const SequencerFileCache = {
   /** @type {Map<string, { blob: Blob }>} */
   _videos: new Map(),
+  /** @type {Map<string, Promise<Blob | false>>} Downloads in progress, so the same file isn't loaded twice */
+  _videoLoads: new Map(),
   /** @type {Map<string, Promise<{ duration: number, width: number, height: number } | null>>} */
   _videoMetadata: new Map(),
   _preloadedFiles: new Set(),
@@ -36,39 +38,56 @@ const SequencerFileCache = {
   /**
    *
    * @param {string} inSrc
-   * @returns {Promise<Blob>} the video blob
+   * @returns {Promise<Blob | false>} the video blob, or false if it can't be loaded
    */
   async loadVideo(inSrc) {
-    let entry = this._videos.get(inSrc)
-    if (!entry) {
-      const blob = await fetch(inSrc, {
-        mode: "cors",
-        credentials: "same-origin",
-      })
-        .then((r) => r.blob())
-        .catch((err) => {
-          console.error(err)
-        })
-
-      if (this._validTypes.indexOf(blob?.type) === -1) return false
-
-      while (this._totalCacheSize + blob.size > 524288000 && this._videos.size > 0) {
-        const oldSrc = this._videos.keys().next().value
-        this._totalCacheSize -= this._videos.get(oldSrc).blob.size
-        this._preloadedFiles.delete(oldSrc)
-        this._videos.delete(oldSrc)
-      }
-
-      this._totalCacheSize += blob.size
-      this._preloadedFiles.add(inSrc)
-      entry = { blob }
-      this._videos.set(inSrc, entry)
-    } else {
+    const entry = this._videos.get(inSrc)
+    if (entry) {
+      // Most recently used goes last
       this._videos.delete(inSrc)
       this._videos.set(inSrc, entry)
+      return entry.blob
     }
 
-    return entry.blob
+    let load = this._videoLoads.get(inSrc)
+    if (!load) {
+      load = this._downloadVideo(inSrc).finally(() => this._videoLoads.delete(inSrc))
+      this._videoLoads.set(inSrc, load)
+    }
+    return load
+  },
+
+  /**
+   * @param {string} inSrc
+   * @returns {Promise<Blob | false>}
+   */
+  async _downloadVideo(inSrc) {
+    let blob
+    try {
+      const response = await fetch(inSrc, { mode: "cors", credentials: "same-origin" })
+      if (!response.ok) {
+        console.error(`Sequencer | Failed to load ${inSrc}: ${response.status} ${response.statusText}`)
+        return false
+      }
+      blob = await response.blob()
+    } catch (err) {
+      console.error(err)
+      return false
+    }
+
+    if (!this._validTypes.includes(blob.type)) return false
+
+    while (this._totalCacheSize + blob.size > 524288000 && this._videos.size > 0) {
+      const oldSrc = this._videos.keys().next().value
+      this._totalCacheSize -= this._videos.get(oldSrc).blob.size
+      this._preloadedFiles.delete(oldSrc)
+      this._videos.delete(oldSrc)
+    }
+
+    this._totalCacheSize += blob.size
+    this._preloadedFiles.add(inSrc)
+    this._videos.set(inSrc, { blob })
+    return blob
   },
 
   /**
@@ -217,59 +236,73 @@ const SequencerFileCache = {
     }
     if (!job) {
       this._activeSpritesheetJobs++
-      job = new Promise(async (resolve) => {
-        const timeStart = Date.now()
-
-        debug(
-          `Spritesheets | generating ${inSrc}. Required scale ${minimumScale}`,
-        )
-        const blob = await this.loadVideo(inSrc)
-        const buffer = await blob.arrayBuffer()
-        /** @type {PIXI.Spritesheet | null} */
-        let spritesheet = null
-        let scale = 1
-        try {
-          const result = await generator.spritesheetFromBuffer({
-            buffer,
-            id: inSrc,
-            minimumScale,
-          })
-          spritesheet = result.spritesheet
-          scale = result.scale
-        } catch (error) {
-          console.warn(error)
-          resolve(null)
-          return
-        }
-        const w = spritesheet.baseTexture.width
-        const h = spritesheet.baseTexture.height
-        const megaBytes =
-          Math.round(
-            spritesheet.baseTexture.resource._levelBuffers.reduce(
-              (acc, cur) => acc + cur.levelBuffer.byteLength,
-              0,
-            ) / 100_000,
-          ) / 10
-        const time = Math.round((Date.now() - timeStart) / 100) / 10
-        debug(
-          `Spritesheets | ${inSrc} generated in ${time}s. ${w}x${h} ${megaBytes}mb`,
-        )
-        this._spritesheetScales.set(inSrc, scale)
-        resolve({ spritesheet, scale })
-      }).finally(() => {
+      job = this._generateSpritesheet(generator, inSrc, minimumScale).finally(() => {
         this._activeSpritesheetJobs--
       })
       this._generateSpritesheetJobs.set(inSrc, job)
+      job.catch(() => {
+        // The video couldn't be loaded, which may work next time
+        if (this._generateSpritesheetJobs.get(inSrc) === job) this._generateSpritesheetJobs.delete(inSrc)
+      })
     }
 
-    const result = await job
-    if (result && result.scale < minimumScale) {
+    let result = null
+    try {
+      result = await job
+    } catch (error) {
+      debug(`Spritesheets | ${error.message}`)
+      return undefined
+    }
+    if (!result) return undefined
+    if (result.scale < minimumScale) {
       debug(
         `Spritesheets | ${inSrc} minimum scale of ${minimumScale} requested but only scale ${result.scale} is available`,
       )
+      // Wait for the other effects that asked for it. If it is of no use to any of them, don't keep it in GPU memory.
+      setTimeout(() => this._releaseUnusedSpritesheet(inSrc, job, result))
       return undefined
     }
-    return result?.spritesheet
+    result.used = true
+    return result.spritesheet
+  },
+
+  /**
+   * @param {string} inSrc
+   * @param {Promise} job
+   * @param {{ spritesheet: PIXI.Spritesheet, scale: number, used?: boolean }} result
+   */
+  _releaseUnusedSpritesheet(inSrc, job, result) {
+    if (result.used || this._spritesheets.has(inSrc) || this._generateSpritesheetJobs.get(inSrc) !== job) return
+    this._generateSpritesheetJobs.delete(inSrc)
+    this._cacheOnlyJobs.delete(inSrc)
+    if (!this._keepWarm(inSrc, result.spritesheet)) this._destroySpritesheet(inSrc, result.spritesheet)
+  },
+
+  /**
+   * @param {import("../lib/spritesheets/SpritesheetGenerator.js").SpritesheetGenerator} generator
+   * @param {string} inSrc
+   * @param {number} minimumScale
+   * @returns {Promise<{ spritesheet: PIXI.Spritesheet, scale: number } | null>} null if it can't be converted. Throws
+   *   if the video can't be loaded.
+   */
+  async _generateSpritesheet(generator, inSrc, minimumScale) {
+    const timeStart = Date.now()
+    debug(`Spritesheets | generating ${inSrc}. Required scale ${minimumScale}`)
+    const blob = await this.loadVideo(inSrc)
+    if (!blob) throw new Error(`${inSrc} could not be loaded`)
+    const buffer = await blob.arrayBuffer()
+    try {
+      const { spritesheet, scale } = await generator.spritesheetFromBuffer({ buffer, id: inSrc, minimumScale })
+      const { width, height, resource } = spritesheet.baseTexture
+      const bytes = resource._levelBuffers.reduce((acc, cur) => acc + cur.levelBuffer.byteLength, 0)
+      const time = Math.round((Date.now() - timeStart) / 100) / 10
+      debug(`Spritesheets | ${inSrc} generated in ${time}s. ${width}x${height} ${Math.round(bytes / 100_000) / 10}mb`)
+      this._spritesheetScales.set(inSrc, scale)
+      return { spritesheet, scale }
+    } catch (error) {
+      console.warn(error)
+      return null
+    }
   },
 
   /**

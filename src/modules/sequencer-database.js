@@ -166,23 +166,50 @@ class Database {
       return this._throwError("entryExists", "inString cannot be empty");
     inString = inString.replace(/\[[0-9]+]$/, "");
 		
-    // Use binary search to find place of first db entry at or after inString
-    const sorted = (this.#sortedEntries ??= this.flattenedEntries.toSorted());
-    let low = 0;
-    let high = sorted.length;
-    while (low < high) {
-      const mid = (low + high) >> 1;
-      if (sorted[mid] < inString) low = mid + 1;
-      else high = mid;
-    }
-    const match = sorted[low]?.startsWith(inString) ? sorted[low] : undefined;
-    if (match && match !== inString && !match.startsWith(inString + ".")) {
+    // Characters like "-" sort before ".", so look for whole segments first
+    const match = this._findSortedEntry(inString);
+    if (match === inString || this._findSortedEntry(inString + ".")) return true;
+    if (match) {
       lib.custom_warning(
         "Sequencer",
         `entryExists | "${inString}" matched via partial segment prefix ("${match}"). This behavior will be removed in a future version. Use the full entry path or a dot-delimited prefix instead.`
       );
     }
     return !!match;
+  }
+
+  /**
+   *  Finds the first registered path that starts with the given string, with a binary search
+   *
+   * @param  {string}      inPrefix    The start of the path
+   * @return {string|undefined}
+   * @private
+   */
+  _findSortedEntry(inPrefix) {
+    const sorted = (this.#sortedEntries ??= this.flattenedEntries.toSorted());
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (sorted[mid] < inPrefix) low = mid + 1;
+      else high = mid;
+    }
+    return sorted[low]?.startsWith(inPrefix) ? sorted[low] : undefined;
+  }
+
+  /**
+   *  Gets the entries below a path. "fire.blue" matches "fire.blue.0", but not "fire.blue02". Only if nothing
+   *  matches by whole segments, a partial last segment is accepted ("attack" for "attack1").
+   *
+   * @param  {string}      inPath      The database path without a distance
+   * @return {array}
+   * @private
+   */
+  _getEntriesUnder(inPath) {
+    const entries = this.entries[inPath.split(".")[0]];
+    const prefix = inPath.endsWith(".") ? inPath : inPath + ".";
+    const matches = entries.filter((entry) => entry.dbPath === inPath || entry.dbPath.startsWith(prefix));
+    return matches.length ? matches : entries.filter((entry) => entry.dbPath.startsWith(inPath));
   }
 
   /**
@@ -230,9 +257,7 @@ class Database {
     let filteredEntries = (
       exactEntries.length
         ? exactEntries
-        : this.entries[module].filter((entry) => {
-          return entry.dbPath.startsWith(inString);
-        })
+        : this._getEntriesUnder(inString)
     ).map((entry) => {
       let foundFile = entry;
       if (ft) foundFile = entry.file?.[ft] ?? foundFile;
@@ -401,9 +426,7 @@ class Database {
    * @private
    */
   _recurseGetFilePaths(inDBPath) {
-    const module = inDBPath.split(".")[0];
-    return this.entries[module]
-      .filter((entry) => entry.dbPath.startsWith(inDBPath))
+    return this._getEntriesUnder(inDBPath)
       .map((entry) => {
         return entry.getAllFiles();
       })

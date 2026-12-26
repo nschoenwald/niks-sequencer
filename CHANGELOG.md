@@ -1,5 +1,8 @@
 ## Changelog
 
+# Version 4.3.2.nik.1
+- *Versions* - New version numbers for Nik's Sequencer: `4.3.2.nik.1` instead of `4.3.2.n9.1`, so that Foundry keeps finding updates after the ninth one. Nothing else changes
+
 # Version 4.3.2.n9.1
 - *Database* - Fixed effects sometimes playing the wrong animation: a path such as `...blue` could also pick `...blue02` or `...bluepink`. Only entries of exactly that name are used now. Automated Animations was affected most, with melee, on-token and template animations. A shortened last part (`attack` for `attack1`) still works if nothing else matches
 

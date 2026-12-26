@@ -4,7 +4,7 @@ A maintained fork of [Sequencer](https://github.com/fantasycalendar/FoundryVTT-S
 
 - **Same module id (`sequencer`).** Modules that depend on Sequencer (Automated Animations, Trigger Animations and many more) work with it unchanged. It replaces Sequencer: install one or the other, not both.
 - **Same API and documentation.** Everything in the [Sequencer wiki](https://fantasycomputer.works/FoundryVTT-Sequencer/) applies.
-- **Versions** are the upstream version plus `.nX` (for example `4.3.1.n1`). See the [changelog](CHANGELOG.md) for what changed.
+- **Versions** are the upstream version plus `.nik.X` (for example `4.3.2.nik.1`; up to 4.3.2.n9.1 it was `.nX`). See the [changelog](CHANGELOG.md) for what changed.
 
 ## Installation
 

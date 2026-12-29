@@ -3,7 +3,7 @@ import { beforeEach, test } from "node:test";
 import { sequencer, stubs } from "./helpers/load.mjs";
 import { addToken, clearRunning, createDatabase, store, storedIds } from "./helpers/world.mjs";
 
-const { CONSTANTS, SequenceManager, SoundManager, sounds: { SequencerSound, SOUND_STATES } } = sequencer;
+const { CONSTANTS, SequenceManager, SoundManager, sounds: { bumpSoundGeometryEpoch, SequencerSound, SOUND_STATES } } = sequencer;
 const { documents, hookCalls, outcome, tickCanvas, user, wait } = stubs;
 console.error = () => {};
 
@@ -25,11 +25,7 @@ class FakeSound {
 		this.volume = options.volume;
 		this.plays.push({ time: performance.now(), ...options });
 	}
-	async playAtPosition(_position, _radius, { playbackOptions, volume }) {
-		if (!volume) return null;
-		await this.play({ ...playbackOptions, volume });
-		return this;
-	}
+	applyEffects(effects) { this.effects = effects; }
 	async stop() { this.playing = false; }
 }
 foundry.audio = { Sound: FakeSound };
@@ -37,7 +33,16 @@ game.audio.environment = game.audio.interface = {};
 CONFIG.Canvas = {
 	soundSourceClass: class { initialize(data) { Object.assign(this, data); } getVolumeMultiplier() { return 1; } },
 };
-canvas.sounds = { getListenerPositions: () => [{ x: 0, y: 0, elevation: 0 }], _configurePlayback() {} };
+let muffled = false;
+canvas.sounds = {
+	getListenerPositions: () => [{ x: 0, y: 0, elevation: 0 }],
+	_configurePlayback(config) { config.muffled = muffled; },
+};
+class FakeEffect {
+	constructor(_context, { type }) { this.type = type; }
+	disconnect() {}
+}
+CONFIG.soundEffects = { lowpass: { effectClass: FakeEffect }, reverb: { effectClass: FakeEffect } };
 
 let ticking;
 let tick = () => {};
@@ -65,7 +70,7 @@ beforeEach(() => {
 	clearRunning();
 	loaded = hookCalls.length = 0;
 	fileDuration = 0.1;
-	failing = false;
+	failing = muffled = false;
 	user.id = "u1";
 });
 
@@ -211,4 +216,53 @@ test("a sound with loop markers plays its last part when it ends", async () => {
 	await wait(30);
 	assert.equal(sound.sound.plays.at(-1).offset, 0.3);
 	assert.equal(await outcome(finished, 200), "settled");
+});
+
+test("a looping sound has its base effect once, and gets it back after being muffled", async () => {
+	const source = { x: 0, y: 0 };
+	const { sound } = await play(soundData({ persist: true, source, locationOptions: { baseEffect: { type: "reverb" } } }));
+	const effects = () => sound.sound.effects.map((effect) => effect.type);
+	await wait(250);
+	assert.ok(sound.sound.plays.length >= 2);
+	assert.deepEqual(effects(), ["reverb"]);
+	muffled = true;
+	bumpSoundGeometryEpoch();
+	await wait(250);
+	assert.deepEqual(effects(), ["lowpass"]);
+	muffled = false;
+	bumpSoundGeometryEpoch();
+	await wait(30);
+	assert.deepEqual(effects(), ["reverb"]);
+	sound.tearDown();
+});
+
+test("a placed sound reaches 5 grid squares unless it has a radius", async () => {
+	const source = { x: 0, y: 0 };
+	const { distancePixels } = canvas.dimensions;
+	const { sound } = await play(soundData({ persist: true, source }));
+	await wait(20);
+	assert.equal(sound.soundSource.radius, distancePixels * canvas.grid.distance * 5);
+	sound.tearDown();
+	const { sound: small } = await play(soundData({ persist: true, source, locationOptions: { radius: 10 } }));
+	await wait(20);
+	assert.equal(small.soundSource.radius, distancePixels * 10);
+	small.tearDown();
+});
+
+test("a placed sound nobody can hear yet plays silently and ends on time", async () => {
+	const { getListenerPositions } = canvas.sounds;
+	canvas.sounds.getListenerPositions = () => [];
+	try {
+		const { sound } = await play(soundData({ source: { x: 0, y: 0 } }));
+		await wait(20);
+		assert.equal(sound.sound.plays.length, 1);
+		assert.equal(sound.sound.volume, 0);
+		canvas.sounds.getListenerPositions = getListenerPositions;
+		await wait(30);
+		near(sound.sound.volume, 0.4, 0.001, "volume once someone is in range");
+		await wait(120);
+		assert.equal(sound.state, SOUND_STATES.ENDED);
+	} finally {
+		canvas.sounds.getListenerPositions = getListenerPositions;
+	}
 });

@@ -114,13 +114,9 @@ class VideoSpritesheetAsset extends Asset {
 			texture,
 			time: frametime,
 		}));
-		this.#register();
 	}
 	destroy() {
 		return SequencerFileCache.unloadSpritesheet(this.filepath);
-	}
-	#register() {
-		SequencerFileCache.registerSpritesheet(this.filepath, this.spritesheet);
 	}
 }
 class FlipbookAsset extends Asset {
@@ -572,12 +568,12 @@ export class SequencerSpriteManager extends PIXI.Container {
 				if (!spritesheet) {
 					return;
 				}
-				const asset = new VideoSpritesheetAsset({ filepath: filePath, spritesheet });
-				// Constructing the asset takes a spritesheet reference; destroying it gives the reference back.
+				// The request took a spritesheet reference; destroying the asset gives it back.
 				if (this.destroyed) {
-					asset.destroy();
+					SequencerFileCache.unloadSpritesheet(filePath);
 					return;
 				}
+				const asset = new VideoSpritesheetAsset({ filepath: filePath, spritesheet });
 				const replacedAsset = this.#relatedAssets.get(filePath);
 				this.#relatedAssets.set(filePath, asset);
 				if (this.#activeAssetPath === filePath) {
@@ -841,6 +837,7 @@ export class SequencerSpriteManager extends PIXI.Container {
 			texture?.baseTexture.setStyle(0, this.#sharedSpriteConfig.antialiasing);
 		}
 		if (texture instanceof PIXI.Spritesheet) {
+			SequencerFileCache.registerSpritesheet(filepath, texture);
 			return new VideoSpritesheetAsset({ filepath, spritesheet: texture });
 		}
 		if (texture.baseTexture?.resource?.source instanceof HTMLVideoElement) {

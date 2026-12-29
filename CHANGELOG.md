@@ -1,5 +1,27 @@
 ## Changelog
 
+# Version 4.3.3.nik.1
+- *Fork* - Updated to Sequencer 4.3.3 (see below). It fixes many of the bugs this fork had already fixed; the fork's versions are kept where they cover more cases. All other fixes and optimizations are kept too
+- *Sounds* - Sounds placed with `.atLocation()` but without `.radius()` can now be heard within 5 grid squares instead of 1 foot
+- *Sequences* - Fixed macros from a module's compendium being blocked by Foundry's new macro approval
+
+# Version 4.3.3
+- *Effects* - Fixed `.stretchTo()` on line or cone regions with more than one section, such as Wind Wall, stretching over a distance of 0
+- *Effects* - Fixed persistent effects causing errors when another effect using the same file ended right after it started
+- *Effects* - Fixed `.stretchTo()` with `requiresLineOfSight: true` throwing an error, and ending the effect while the line of sight was clear
+- *Effects* - Fixed `.loopProperty()` stopping after the first step when `loops` was set
+- *Effects* - Fixed `.loopProperty()` animations speeding up for a moment after switching back to Foundry from another browser tab
+- *Effects & Sounds* - Fixed a linked token's persistent effects & sounds not coming back after reloading Foundry or switching scenes when its actor also had elements using `persistTokenPrototype`
+- *Sounds* - Fixed persistent sounds being deleted when switching scenes
+- *Sounds* - Fixed sounds using `.atLocation()` playing at the volume of the last selected token instead of the closest one
+- *Sounds* - Fixed sounds using `.atLocation()` getting stuck in the Sequencer Manager when no one could hear them
+- *Sounds* - Fixed `.baseEffect()` not applying after a sound stopped being muffled by a wall, and looping sounds using `.baseEffect()` or `.muffledEffect()` sounding more muffled every time they looped
+- *Sounds* - Fixed sounds using `.atLocation()` without `.radius()` not being heard on Foundry v14, they now default to a radius of 5 grid squares
+- *Sounds* - Fixed hovering a sound in the Sequencer Manager not showing its radius unless `.radius()` was set, and showing walls blocking sounds that can be heard through them
+- *Animations* - Fixed animations doing nothing when played by a GM other than the active GM
+- *Animations* - Fixed `.closestSquare()` moving tiles, and tokens that aren't square, to the wrong spot
+- *Animations* - Fixed `.fadeOut()` and `.rotateOut()` on tokens starting at the beginning of the animation, and their `delay` being ignored on tiles
+
 # Version 4.3.2.nik.1
 - *Versions* - New version numbers for Nik's Sequencer: `4.3.2.nik.1` instead of `4.3.2.n9.1`, so that Foundry keeps finding updates after the ninth one. Nothing else changes
 

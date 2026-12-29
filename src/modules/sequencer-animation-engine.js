@@ -198,7 +198,7 @@ const SequencerAnimationEngine = {
 
 		const stored = this._storedValue(attribute);
 
-		if (attribute?.looping && attribute?.indefinite) {
+		if (attribute?.looping && (attribute?.indefinite || !attribute.loops)) {
 			this._handleIndefiniteLoop(attribute);
 		} else if (attribute?.looping) {
 			this._handleLoops(attribute);
@@ -225,10 +225,11 @@ const SequencerAnimationEngine = {
 
 	/**
 	 * How many steps between values one loop has. With pingPong, the last step leads back to the first value.
-	 * @private
+	 * A single value counts as two: the loop starts from the current value.
 	 */
-	_loopSteps(attribute) {
-		return attribute.pingPong ? attribute.values.length : Math.max(attribute.values.length - 1, 1);
+	loopStepCount(attribute) {
+		const valueCount = Math.max(attribute.values.length, 2);
+		return attribute.pingPong ? valueCount : valueCount - 1;
 	},
 
 	_handleBaseLoop(attribute) {
@@ -239,6 +240,12 @@ const SequencerAnimationEngine = {
 			attribute.initialized = true;
 		}
 
+		if (!(attribute.loopDuration > 0)) {
+			attribute.value = attribute.values[1];
+			attribute.loopsDone++;
+			return;
+		}
+
 		attribute.loopDurationDone += this.ticker.elapsedMS;
 		// Several steps can pass at once, after the browser tab was in the background for example
 		const stepsPassed = Math.floor(attribute.loopDurationDone / attribute.loopDuration);
@@ -247,7 +254,7 @@ const SequencerAnimationEngine = {
 		attribute.progress = attribute.loopDurationDone / attribute.loopDuration;
 
 		const { values } = attribute;
-		const index = attribute.loopsDone % this._loopSteps(attribute);
+		const index = attribute.loopsDone % this.loopStepCount(attribute);
 		attribute.value = lib.interpolate(
 			values[index],
 			values[(index + 1) % values.length],
@@ -263,7 +270,7 @@ const SequencerAnimationEngine = {
 	_handleLoops(attribute) {
 		this._handleBaseLoop(attribute);
 
-		if (attribute.loopsDone >= attribute.loops * this._loopSteps(attribute)) {
+		if (attribute.loopsDone >= attribute.loops * this.loopStepCount(attribute)) {
 			attribute.finishing = true;
 			attribute.value = attribute.pingPong ? attribute.values[0] : attribute.values.at(-1);
 		}

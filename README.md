@@ -1,10 +1,10 @@
 # Nik's Sequencer
 
-A maintained fork of [Sequencer](https://github.com/fantasycalendar/FoundryVTT-Sequencer) by [Fantasy Computerworks](http://fantasycomputer.works/), with bug fixes and performance improvements on top of Sequencer 4.3.2.
+A maintained fork of [Sequencer](https://github.com/fantasycalendar/FoundryVTT-Sequencer) by [Fantasy Computerworks](http://fantasycomputer.works/), with bug fixes and performance improvements on top of Sequencer 4.3.3.
 
 - **Same module id (`sequencer`).** Modules that depend on Sequencer (Automated Animations, Trigger Animations and many more) work with it unchanged. It replaces Sequencer: install one or the other, not both.
 - **Same API and documentation.** Everything in the [Sequencer wiki](https://fantasycomputer.works/FoundryVTT-Sequencer/) applies.
-- **Versions** are the upstream version plus `.nik.X` (for example `4.3.2.nik.1`; up to 4.3.2.n9.1 it was `.nX`). See the [changelog](CHANGELOG.md) for what changed.
+- **Versions** are the upstream version plus `.nik.X` (for example `4.3.3.nik.1`; up to 4.3.2.n9.1 it was `.nX`). See the [changelog](CHANGELOG.md) for what changed.
 
 ## Installation
 
@@ -20,12 +20,12 @@ To go back to the original, uninstall this fork and install Sequencer from the F
 
 ## What this fork changes
 
-Compared to Sequencer 4.3.2:
+Compared to Sequencer 4.3.3:
 
-- **Sounds:** sounds placed on a token are audible on Foundry V14 without `.alwaysForGMs()`. Located sounds nobody can hear yet start silently, become audible when a listener comes in range and end on time, instead of waiting forever. Players with several tokens hear a sound from the closest one.
+- **Sounds:** fades go to the sound's own volume and keep it over loops, persistent sounds fade out when they are ended, and the delay between loops is used.
 - **Crosshairs:** `.crosshair().persist()` works with later sections on Foundry V14.
 - **Effects:** `bindVisibility` follows hidden templates and regions.
-- **Animations:** token updates sent close together are applied in order, so none get lost.
+- **Animations:** token updates sent close together are applied in order, so none get lost. Tiles move smoothly and are saved once per animation.
 - **Spritesheets:** a video decoder failure ends the conversion instead of hanging.
 - **Spritesheets per player:** setting **Convert Looping Effects to Spritesheets** (on by default). Spritesheets save CPU work but keep every frame in graphics memory (often 10 to 40 times more than the video, up to 64 MB per animation). Players with little graphics memory can turn it off to keep looping effects as videos. Clients with **Enable Effects** off or Photosensitive Mode never convert.
 - **Effects off really saves work:** with **Enable Effects** off or Photosensitive Mode on, effects still run invisibly (sequences and other modules keep their timing), but their videos stay paused instead of being decoded, and only the start of each video file is downloaded, to read its length. Effects with their own sound keep playing.

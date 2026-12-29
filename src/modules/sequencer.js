@@ -211,9 +211,8 @@ export default class Sequence {
 							);
 						}
 						// `macro` keeps naming the compendium entry, in case the sequence is played again
-						const compendiumMacro = new Macro(macroData);
-						compendiumMacro.ownership.default = CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER;
-						await compendiumMacro.execute(args);
+						// Run the entry itself: Foundry 14.371 asks for approval of a copy, as it isn't in a module's compendium
+						await macroData.execute(args);
 						return;
 					}
 

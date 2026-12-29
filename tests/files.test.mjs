@@ -77,3 +77,15 @@ test("a spritesheet that is too small for everyone isn't kept in GPU memory", as
 	assert.ok(small && !large);
 	assert.ok(FileCache._generateSpritesheetJobs.has("e.webm"), "in use, so it stays");
 });
+
+test("a spritesheet stays loaded while a second effect is still waiting for it", async () => {
+	FileCache._spritesheetGenerator = { spritesheetFromBuffer: async () => ({ spritesheet: newSheet(), scale: 1 }) };
+	const first = FileCache.requestCompiledSpritesheet("f.webm", { minimumScale: 1 })
+		.then(() => FileCache.unloadSpritesheet("f.webm"));
+	const sheet = await FileCache.requestCompiledSpritesheet("f.webm", { minimumScale: 1 });
+	await first;
+	assert.equal(FileCache._spritesheets.get("f.webm")?.[0], sheet);
+	assert.equal(FileCache._spritesheets.get("f.webm")[1], 1);
+	FileCache.unloadSpritesheet("f.webm");
+	assert.equal(FileCache._spritesheets.has("f.webm"), false);
+});

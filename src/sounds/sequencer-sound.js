@@ -54,6 +54,16 @@ const placed_sound_mixin = (base_class) =>
 			}
 		}
 
+		/** The radius in scene units, 5 grid squares by default */
+		get radius() {
+			return this.data.locationOptions?.radius ?? canvas.grid.distance * 5;
+		}
+
+		/** The point sound source it was last played with, used to draw its radius */
+		get soundSource() {
+			return this._soundSource ?? null;
+		}
+
 		async load(){
 			await super.load();
 			this.movementDuration = this.totalDuration;
@@ -72,23 +82,11 @@ const placed_sound_mixin = (base_class) =>
 		}
 
 		async playSound() {
-			const playData = this.playData;
-			const played = await this.sound.playAtPosition(this.position, this.data.locationOptions?.radius || 1, playData);
-			if (!played) {
-				// Sound#playAtPosition doesn't start the sound when no listener can hear it yet. Start it muted
-				// instead, so it keeps its timing and ends normally; the update ticker raises the volume once
-				// a listener is in range. Without this, play() retried every 100ms until someone could hear it.
-				const baseEffect = playData.baseEffect;
-				const sfx = CONFIG.soundEffects;
-				if (baseEffect?.type in sfx && !this.sound.effects.some(e => e.type === baseEffect.type)) {
-					this.sound.effects.push(new sfx[baseEffect.type].effectClass(this.sound.context, baseEffect));
-				}
-				await this.sound.play({ loop: false, ...playData.playbackOptions, volume: 0 });
-			}
-			// The restart may have changed the effect pipeline, so don't reuse the cached playback state
-			this._playbackState = null;
-			// Apply the volume right away: SoundsLayer#_configurePlayback sets it to 1 for a listener exactly
-			// at the source (always the case for alwaysForGMs), which ignored .volume() until the next tick.
+			// Not Sound#playAtPosition: it doesn't start a sound nobody can hear yet, and it adds its effects again
+			// every time a sound loops. Started at volume 0, a sound keeps its timing and ends normally.
+			const playback = this._computePlayback();
+			this._updatePositionalEffects(playback.muffled);
+			await this.sound.play({ loop: false, ...this.playbackOptions, volume: this._getPlaybackVolume(playback) });
 			this._updatePlayback();
 		}
 
@@ -130,15 +128,43 @@ const placed_sound_mixin = (base_class) =>
 		_updatePlayback() {
 			if (!this.sound?.gain) return;
 
+			const playback = this._computePlayback();
+
+			if (this._updatePositionalEffects(playback.muffled)) {
+				this.sound.applyEffects(this.sound.effects);
+			}
+
+			if (this.data.panSound && this._appliedPan !== playback.pan) {
+				this._appliedPan = playback.pan;
+				const t = this.sound.context.currentTime;
+				this.panner.pan.cancelScheduledValues(t);
+				this.panner.pan.setValueAtTime(this.panner.pan.value, t);
+				this.panner.pan.linearRampToValueAtTime(playback.pan, t + 0.03);
+			}
+
+			// Applied every frame: fades animate the fade level
+			this.sound.volume = this._getPlaybackVolume(playback);
+		}
+
+		_getPlaybackVolume(playback) {
+			return this.isSourceHidden ? 0 : playback.volume * this.fadeLevel;
+		}
+
+		/**
+		 * Works out the volume (before fades), muffling and pan for the loudest listener. A volume of 0 means that
+		 * nobody can hear the sound right now.
+		 *
+		 * @returns {{volume: number, muffled: boolean, pan: number}}
+		 * @private
+		 */
+		_computePlayback() {
 			const volume = this.volume;
 
 			let {
 				easing = true,
 				walls = false,
 				gmAlways = false,
-				sourceData,
-				radius = 1,
-				muffledEffect = { type: "lowpass", intensity: 5 }
+				sourceData
 			} = this.data.locationOptions ?? {};
 
 			let sourcePosition = this.sourcePosition;
@@ -152,7 +178,7 @@ const placed_sound_mixin = (base_class) =>
 				x: sourcePosition.x,
 				y: sourcePosition.y,
 				elevation: sourcePosition.elevation ?? 0,
-				radius: canvas.dimensions.distancePixels * radius,
+				radius: canvas.dimensions.distancePixels * this.radius,
 				walls,
 				...resolvedSourceData
 			}, resolvedSourceData);
@@ -163,17 +189,13 @@ const placed_sound_mixin = (base_class) =>
 			// the wall / surface collision test in _configurePlayback while neither has changed.
 			let listenerKey = `${canvas.level?.id ?? ""}`;
 			for (const l of listeners) listenerKey += `|${l.x},${l.y},${l.elevation}`;
-			let playback = this._playbackState;
-			const recompute = changed || !playback || playback.listenerKey !== listenerKey;
-
-			if (recompute) {
+			if (changed || this._playbackState?.listenerKey !== listenerKey) {
 				const config = { sound: this.sound, source, listener: undefined, volume: 0, walls, muffled: false, pan: 0 };
 
 				// Configure playback volume using the closest listener position
 				for (const l of listeners) {
 					const v = volume * source.getVolumeMultiplier(l, { easing });
-					// Keep the loudest listener, like Sound#playAtPosition. Before, the last listener always won,
-					// so a player with several tokens only heard the sound near the last one.
+					// Keep the loudest listener, like Sound#playAtPosition
 					if (v <= config.volume) continue;
 					Object.assign(config, { listener: l, volume: v, pan: 0 });
 					let ray = new foundry.canvas.geometry.Ray(l, sourcePosition)
@@ -186,7 +208,7 @@ const placed_sound_mixin = (base_class) =>
 						if(this.data.panSound?.innerEaseDistance > 0) {
 							const inner_ease_distance = this.data.panSound?.innerEaseDistance || 0;
 							const outer_ease_distance = (
-								this.data.panSound?.outerEaseDistance || Math.min(inner_ease_distance * 2, this.data.locationOptions?.radius ?? 1)
+								this.data.panSound?.outerEaseDistance || Math.min(inner_ease_distance * 2, this.radius)
 							);
 							const inner_ease_distance_pixels = (inner_ease_distance / canvas.grid.distance) * canvas.grid.size;
 							const outer_ease_distance_pixels = (outer_ease_distance / canvas.grid.distance) * canvas.grid.size;
@@ -204,78 +226,49 @@ const placed_sound_mixin = (base_class) =>
 					config.volume = configuredVolume;
 				}
 
-				let applyEffect = false;
-				let hasMuffledEffect = this.sound.effects.findIndex(e => e.type === muffledEffect.type);
-
-				// Sound#playAtPosition adds another muffled effect each time a looping sound restarts while
-				// muffled. This block only runs on changes now, so remove every extra copy at once.
-				for (let i = this.sound.effects.length - 1; i >= 0; i--) {
-					if (this.sound.effects[i].type !== muffledEffect.type) continue;
-					if (config.muffled && i === hasMuffledEffect) continue;
-					this.sound.effects[i].disconnect();
-					this.sound.effects.splice(i, 1);
-					applyEffect = true;
-				}
-
-				if (hasMuffledEffect === -1 && config.muffled) {
-					const sfx = CONFIG.soundEffects;
-					let effect;
-					if (config.muffled && (muffledEffect?.type in sfx)) {
-						const muffledCfg = sfx[muffledEffect.type];
-						effect = new muffledCfg.effectClass(this.sound.context, muffledEffect);
-						this.sound.effects.push(effect);
-					}
-					applyEffect = true;
-				}
-
-				let hasPanner = this.sound.effects.findIndex(e => e.type === "panner");
-				if(this.data.panSound) {
-					this.panner ||= this.sound.context.createStereoPanner();
-					this.panner.type = "panner"
-					if (hasPanner === -1) {
-						this.sound.effects.push(this.panner);
-						applyEffect = true;
-					}
-				}
-
-				if(applyEffect) {
-					this.sound.applyEffects(this.sound.effects);
-				}
-
-				const panChanged = !playback || playback.pan !== config.pan;
-				playback = this._playbackState = { listenerKey, volume: config.volume, pan: config.pan };
-
-				if(this.data.panSound && panChanged) {
-					const t = this.sound.context.currentTime;
-					this.panner.pan.cancelScheduledValues(t);
-					this.panner.pan.setValueAtTime(this.panner.pan.value, t);
-					this.panner.pan.linearRampToValueAtTime(config.pan, t + 0.03);
-				}
+				this._playbackState = { listenerKey, volume: config.volume, muffled: !!config.muffled, pan: config.pan };
 			}
 
-			// Applied every frame: fades animate the fade level
-			this.sound.volume = this.isSourceHidden ? 0 : playback.volume * this.fadeLevel;
+			return this._playbackState;
 		}
 
-		get playData() {
-			const volume = this.isSourceHidden ? 0 : this.volume;
-			// `sourceData ??= {}` would alloc a fresh empty object every
-			// call and defeat the per-frame memoization in
-			// _resolveLevelForSourceData. Reuse a single empty fallback.
-			const baseSourceData = this.data.locationOptions?.sourceData
-				?? (this._emptySourceData ??= {});
-			const sourceData = this._resolveLevelForSourceData(baseSourceData, this.sourcePosition);
-			return {
-				easing: true,
-				walls: false,
-				gmAlways: false,
-				radius: 1,
-				muffledEffect: { type: "lowpass", intensity: 5 },
-				...this.data.locationOptions,
-				sourceData,
-				playbackOptions: this.playbackOptions,
-				volume
+		/**
+		 * Applies the muffled effect while the sound is muffled and the base effect otherwise, and adds the stereo
+		 * panner if the sound pans.
+		 *
+		 * @param {boolean} muffled
+		 * @returns {boolean} Whether the sound's effects changed
+		 * @private
+		 */
+		_updatePositionalEffects(muffled) {
+			let changed = false;
+
+			if (this._positionalEffectMuffled !== muffled) {
+				const { baseEffect, muffledEffect = { type: "lowpass", intensity: 5 } } = this.data.locationOptions ?? {};
+				const previousEffect = this._positionalEffect;
+				if (previousEffect) {
+					previousEffect.disconnect();
+					this.sound.effects.splice(this.sound.effects.indexOf(previousEffect), 1);
+				}
+				this._positionalEffect = (muffled ? this._createSoundEffect(muffledEffect) : null)
+					?? this._createSoundEffect(baseEffect);
+				if (this._positionalEffect) this.sound.effects.push(this._positionalEffect);
+				this._positionalEffectMuffled = muffled;
+				changed = !!(previousEffect || this._positionalEffect);
 			}
+
+			if (this.data.panSound && !this.panner) {
+				this.panner = this.sound.context.createStereoPanner();
+				this.sound.effects.push(this.panner);
+				changed = true;
+			}
+
+			return changed;
+		}
+
+		_createSoundEffect(config) {
+			const soundEffect = config && CONFIG.soundEffects[config.type];
+			return soundEffect ? new soundEffect.effectClass(this.sound.context, config) : null;
 		}
 
 		/**

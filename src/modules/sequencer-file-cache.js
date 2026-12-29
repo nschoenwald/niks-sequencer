@@ -180,7 +180,7 @@ const SequencerFileCache = {
    * @param {boolean} [options.cacheOnly]  One-shot effects: only use a spritesheet that was prepared before (browser
    *   cache) or is still loaded or warm. Never converts: a conversion takes longer than the effect lasts.
    * @return {Promise<PIXI.Spritesheet | undefined>} the compiled spritesheet or
-   * undefined if it cannot be generated
+   * undefined if it cannot be generated. It holds a reference: give it back with unloadSpritesheet()
    */
   async requestCompiledSpritesheet(inSrc, { minimumScale, cacheOnly = false }) {
     if (!inSrc.toLowerCase().endsWith(".webm")) {
@@ -263,6 +263,9 @@ const SequencerFileCache = {
       return undefined
     }
     result.used = true
+    // Take the reference now: another effect with this file could end before the caller gets to it, and free the
+    // spritesheet. The caller gives it back with unloadSpritesheet().
+    this.registerSpritesheet(inSrc, result.spritesheet)
     return result.spritesheet
   },
 

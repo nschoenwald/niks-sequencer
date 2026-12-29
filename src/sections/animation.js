@@ -300,6 +300,8 @@ class AnimationSection extends Section {
 	_getClosestSquare(origin, target) {
 		let originLoc = canvaslib.get_object_position(origin, { exact: true, ignoreMotion: true });
 		let targetLoc = canvaslib.get_object_position(target, { exact: true, ignoreMotion: true });
+		let originTopLeft = canvaslib.get_object_top_left(origin, { ignoreMotion: true });
+		let targetTopLeft = canvaslib.get_object_top_left(target, { ignoreMotion: true });
 
 		let originDimensions = canvaslib.get_object_dimensions(origin);
 		let targetDimensions = canvaslib.get_object_dimensions(target);
@@ -313,7 +315,7 @@ class AnimationSection extends Section {
 			canvas.grid.size
 		);
 
-		let ray = new foundry.canvas.geometry.Ray(originLoc, targetLoc);
+		let ray = new foundry.canvas.geometry.Ray(originTopLeft, targetTopLeft);
 
 		let dx = ray.dx;
 		let dy = ray.dy;

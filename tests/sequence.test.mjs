@@ -82,7 +82,7 @@ test("aborting stops repeats and everything after them", async () => {
 
 test("a compendium macro runs each time", async () => {
 	let runs = 0;
-	const compendium = { getIndex: async () => [{ _id: "m", name: "Boom" }], getDocument: async () => ({ ran: () => runs++ }) };
+	const compendium = { getIndex: async () => [{ _id: "m", name: "Boom" }], getDocument: async () => ({ execute: async () => { runs++; } }) };
 	game.packs.set("module.macros", compendium);
 	const sequence = newSequence();
 	sequence.macro("Compendium.module.macros.Boom");
